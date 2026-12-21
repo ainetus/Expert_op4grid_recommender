@@ -147,6 +147,15 @@ class Settings(BaseSettings):
     CHECK_ACTION_SIMULATION: bool = False
     N_PRIORITIZED_ACTIONS: int = Field(default=20, ge=0)
     IGNORE_RECONNECTIONS: bool = False
+    # A reconnection candidate is checked on the red-loop paths through it: a
+    # path is blocked when another of its segments is open (a disconnected line
+    # with no line in service between the same substations). The overflow graph
+    # keeps the lines of an in-service detour around such a segment gray, so no
+    # red loop runs through them. A segment no longer blocks a path when a
+    # detour of at most this many lines in service joins its two ends, off the
+    # constrained path (blue / black edges) and off the rest of the path.
+    # 0 restores the parallel-line-only test.
+    RECONNECTION_BYPASS_MAX_HOPS: int = Field(default=3, ge=0)
     IGNORE_LINES_MONITORING: bool = True
     DO_VISUALIZATION: bool = True
     # Output format for the overflow graph visualization. "pdf" saves the

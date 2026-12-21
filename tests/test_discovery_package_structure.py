@@ -122,6 +122,9 @@ BASE_SHARED_HELPERS: set[str] = {
     "_build_node_flow_cache",
     "_build_active_edges_cache",
     "_get_active_edges_between_cached",
+    "_build_bypass_adjacency",
+    "_find_local_bypass",
+    "_find_segment_bypass",
     "_is_sublist",
     "_get_line_substations",
     "_find_paths_for_line",
@@ -259,8 +262,8 @@ def test_no_method_is_defined_in_two_places():
 
 
 def test_method_count_matches_original_class():
-    """Sanity check: the new package distributes exactly 57 methods
-    across the base + mixins. The base contributes ``__init__`` plus 33
+    """Sanity check: the new package distributes exactly 60 methods
+    across the base + mixins. The base contributes ``__init__`` plus 36
     helpers (the original 24 plus ``_get_subs_with_dispatchable_gens``,
     ``_get_voltage_level_metadata`` and ``_get_site_higher_voltage_map``
     added for redispatching, ``_cap_candidates_for_simulation`` that
@@ -274,7 +277,9 @@ def test_method_count_matches_original_class():
     memoises the disconnection/PST flow bounds once per run, replacing the
     order-sensitive ``_disco_bounds`` del/lazy protocol (R5), and
     ``_get_evacuation_antennas_by_sub`` that indexes the evacuation antennas
-    used as levers); the nine mixins together contribute the remaining 18
+    used as levers, and the 3 reconnection-path bypass helpers
+    ``_build_bypass_adjacency`` / ``_find_local_bypass`` /
+    ``_find_segment_bypass``); the nine mixins together contribute the remaining 18
     family methods (1 + 2 + 8 + 2 + 1 + 1 + 1 + 1 + 1), and
     InjectionDiscoveryBase adds 5 shared injection helpers (2 for the overload
     preamble, 3 for the evacuation-antenna levers). The FamilyResult @property
@@ -287,13 +292,14 @@ def test_method_count_matches_original_class():
     )
     # _class_defined_methods filters out dunder names, so __init__ is
     # excluded from the per-class counts. Add it back explicitly to get
-    # the full 57 (42 original + redispatch mixin + 3 redispatch helpers +
+    # the full 60 (42 original + redispatch mixin + 3 redispatch helpers +
     # the candidate-simulation cap helper + the shared baseline helper +
     # the shared-baseline topological-check helper + _get_disconnection_bounds
     # + InjectionDiscoveryBase's 2 shared injection helpers (R5) + the baseline
-    # release helper (R4) + the 4 evacuation-antenna lever helpers).
+    # release helper (R4) + the 4 evacuation-antenna lever helpers + the 3
+    # reconnection-path bypass helpers).
     assert "__init__" in DiscovererBase.__dict__
-    assert non_dunder + 1 == 57
+    assert non_dunder + 1 == 60
 
 
 # ---------------------------------------------------------------------------

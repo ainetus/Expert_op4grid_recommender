@@ -5,9 +5,12 @@
 # you can obtain one at http://mozilla.org/MPL/2.0/.
 # SPDX-License-Identifier: MPL-2.0
 """Line reconnection discovery mixin."""
+import time
+
 import networkx as nx
 from typing import List, Set
 
+from expert_op4grid_recommender import config
 from expert_op4grid_recommender.utils.helpers import (
     get_delta_theta_line,
     sort_actions_by_score,
@@ -73,15 +76,67 @@ class LineReconnectionMixin:
                     segment_to_blockers[pair] = set()
                 segment_to_blockers[pair].add(disc_line)
 
-        # Pre-compute blocking lines per path by unioning blocked segments
+        # Pre-compute blocking lines per path by unioning blocked segments.
+        # A blocked segment does not block a path when lines in service join
+        # its two ends within RECONNECTION_BYPASS_MAX_HOPS, off the constrained
+        # path and off the rest of the path: the null-flow search keeps only the
+        # shortest path, so such a detour stays gray, outside the red loops.
+        max_bypass_hops = config.RECONNECTION_BYPASS_MAX_HOPS
+        bypass_adjacency = None
+        # segment -> detours found so far; [] when none exists even ignoring the
+        # path. A detour serves every path whose substations it avoids, so most
+        # paths through a segment need no search of their own.
+        segment_detours = {}
+        self._reco_path_bypasses = {}  # path -> [(open lines, detour)]
+        n_bypass_searches = 0
+        bypass_start = time.perf_counter()
         self._reco_path_blockers = {}
         for path_idx, pairs_set in enumerate(path_pairs_list):
+            path = red_loop_paths_sorted[path_idx]
             path_blockers = set()
             for pair in pairs_set:
                 sorted_pair = tuple(sorted(pair))
-                if sorted_pair in segment_to_blockers:
-                    path_blockers.update(segment_to_blockers[sorted_pair])
+                if sorted_pair not in segment_to_blockers:
+                    continue
+                if max_bypass_hops > 0:
+                    if bypass_adjacency is None:
+                        bypass_adjacency = self._build_bypass_adjacency()
+                    if sorted_pair not in segment_detours:
+                        n_bypass_searches += 1
+                        detour = self._find_segment_bypass(
+                            *sorted_pair, [], bypass_adjacency, max_bypass_hops
+                        )
+                        segment_detours[sorted_pair] = [detour] if detour else []
+                    detours = segment_detours[sorted_pair]
+                    if detours:
+                        path_subs = set(path)
+                        detour = next(
+                            (d for d in detours if not path_subs.intersection(d[1:-1])),
+                            None,
+                        )
+                        if detour is None:
+                            n_bypass_searches += 1
+                            detour = self._find_segment_bypass(
+                                *sorted_pair, path, bypass_adjacency, max_bypass_hops
+                            )
+                            if detour:
+                                detours.append(detour)
+                        if detour:
+                            if detour[0] != pair[0]:
+                                detour = detour[::-1]
+                            self._reco_path_bypasses.setdefault(tuple(path), []).append(
+                                (frozenset(segment_to_blockers[sorted_pair]), detour)
+                            )
+                            continue
+                path_blockers.update(segment_to_blockers[sorted_pair])
             self._reco_path_blockers[path_idx] = path_blockers
+        if n_bypass_searches:
+            print(
+                f"Bypass check: {sum(1 for d in segment_detours.values() if d)} of "
+                f"{len(segment_detours)} open segments on the red-loop paths "
+                f"bypassed by lines in service ({n_bypass_searches} searches, "
+                f"{(time.perf_counter() - bypass_start) * 1000:.1f} ms)."
+            )
 
         # Pre-compute max dispatch flow per node in O(E) instead of O(V*deg)
         max_dispatch_flow_per_node = {node: 0.0 for node in self.g_overflow.g.nodes()}
@@ -105,6 +160,13 @@ class LineReconnectionMixin:
             )
 
             if has_found_effective_path:
+                for open_lines, detour in self._reco_path_bypasses.get(tuple(path), ()):
+                    others = sorted(open_lines - {line_reco})
+                    if others:
+                        print(
+                            f"  {line_reco}: {', '.join(others)} open, "
+                            f"bypassed via {'-'.join(detour)}."
+                        )
                 line_id = self._line_name_to_id[line_reco]
                 # check dispatch flow at substation extremities are significant enough
                 start_path_sub_id = self._sub_name_to_id[path[0]]
@@ -206,3 +268,5 @@ class LineReconnectionMixin:
             del self._reco_pair_to_paths
         if hasattr(self, "_reco_path_blockers"):
             del self._reco_path_blockers
+        if hasattr(self, "_reco_path_bypasses"):
+            del self._reco_path_bypasses
