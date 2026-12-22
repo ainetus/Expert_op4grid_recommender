@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.3.6] - 2026-12-22
+
+A release on top of `0.3.5` with no breaking API change: line disconnections no
+longer all score 0 when no redispatch window exists (#138). Each disconnection
+answers only to the bounds of the lines its redispatch reaches, and an empty
+window grades instead of scoring 0. Scores change only where a line binds
+`max_redispatch`; the disconnection params gain `binding_lines`. Works with
+expertop4grid 0.3.5 and 0.3.6 (floor unchanged). See
+`docs/release-notes/v0.3.6.md`.
 
 ### Fixed
 

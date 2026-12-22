@@ -99,12 +99,16 @@ dataset, used to validate the maneuver module.
   session handoff: status, results, and next tasks.
 
 ## Release notes (`release-notes/`)
-Per-version notes (v0.2.2 → v0.3.5). The canonical, continuously updated
+Per-version notes (v0.2.2 → v0.3.6). The canonical, continuously updated
 history is [CHANGELOG.md](../CHANGELOG.md). Latest:
+[`release-notes/v0.3.6.md`](release-notes/v0.3.6.md) — **disconnection scores
+with an empty window**: each disconnection answers only to the bounds of the
+lines its redispatch reaches, and an empty redispatch window grades instead of
+scoring every disconnection 0. Before it:
 [`release-notes/v0.3.5.md`](release-notes/v0.3.5.md) — **reconnections that
 close a loop on their own**: the reconnection check accepts a detour of lines
 in service around another open line, and the overflow graph draws the loop
-each reconnection closes on its own (expertop4grid 0.3.5). Before it:
+each reconnection closes on its own (expertop4grid 0.3.5). Then:
 [`release-notes/v0.3.4.md`](release-notes/v0.3.4.md) — **evacuation antennas**:
 detection and typing on the overflow graph, `structural_antennas` payload,
 drawing in the reduced graph (expertop4grid 0.3.4) and curtailment /
