@@ -471,6 +471,7 @@ action_scores = {
             "min_redispatch": float,
             "max_redispatch": float,
             "peak_redispatch": float,  # value where score peaks (at 80% of range)
+            "binding_lines": {line_name: float},  # each binding line's own max_redispatch
         }
     },
     "open_coupling": {
@@ -518,10 +519,13 @@ Disconnection candidates are lines on the constrained path (blue path) of the ov
 - `max_redispatch`: the binding constraint across all lines with increased loading, computed as:
 
 ```
-For each line with delta_rho > 0:
-    ratio = capacity_line * (1 - rho_before) / (rho_after - rho_before)
-    max_redispatch = min(max_redispatch, ratio)
+For each line that cutting the overloaded lines loads past 100% (rho_after > 1):
+    bound_line = max_overload_flow * (1 - rho_before) / (rho_after - rho_before)
+    (0 if it was already overloaded, its capacity if a pre-existing overload worsens)
+max_redispatch = min(bound_line)
 ```
+
+Each binding line keeps its own bound (`binding_lines`), and a disconnection answers only to the lines its redispatch reaches. A disconnection located downstream, on the constrained path, of every point where a line's red loop rejoins that path takes flow off that loop instead of pushing flow into it: that line's bound does not apply to it. The disconnection's own `max_redispatch` is the smallest bound that applies to it; with none, it is scored in the unconstrained regime (`observed_flow / max_overload_flow`).
 
 **Scoring function:** An asymmetric bell curve based on a Beta(3.0, 1.5) kernel, normalized so the peak equals 1 and occurs at 80% of the [min, max] range (i.e., closer to max_redispatch):
 
@@ -534,6 +538,12 @@ If x > 1:        score = -2.0 * (x - 1)^2  (quadratic penalty)
 ```
 
 The score is positive when the disconnection relieves the right amount of flow, with higher scores for actions closer to the maximum useful redispatch. It becomes negative when the redispatch is too small (ineffective) or too large (would create new overloads).
+
+When `max_redispatch <= min_redispatch`, the window is empty: no redispatch both relieves the worst overload and keeps the lines the action loads under 100%. The bell would score every such action 0; the score is instead minus how far the action misses the two bounds:
+
+```
+score = -(max(0, min_redispatch - observed_flow) + max(0, observed_flow - max_redispatch)) / max_overload_flow
+```
 
 ### Node Splitting Score (open coupling -- weighted repulsion)
 

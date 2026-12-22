@@ -196,11 +196,20 @@ class DiscovererBase:
             max_overload_flow, min_redispatch, max_redispatch = (
                 self._compute_disconnection_flow_bounds()
             )
+            capacity_map = self._build_line_capacity_map()
             self._cached_disconnection_bounds = DisconnectionBounds(
                 max_overload_flow=max_overload_flow,
                 min_redispatch=min_redispatch,
                 max_redispatch=max_redispatch,
-                capacity_map=self._build_line_capacity_map(),
+                capacity_map=capacity_map,
+                # The line behind each bound, so that a disconnection answers
+                # only to the lines its redispatch reaches. One more pass over
+                # the capacity map, once per run, and only when a line binds.
+                binding_constraints=(
+                    self._compute_redispatch_constraints(capacity_map, max_overload_flow)
+                    if max_redispatch != float("inf")
+                    else {}
+                ),
             )
         return self._cached_disconnection_bounds
 
@@ -1072,63 +1081,74 @@ class DiscovererBase:
             min_redispatch = 0.0
 
         # --- max_redispatch: binding flow margin before any line hits 100% ---
-        # Compare obs_defaut (N-1 baseline) with obs_linecut (N-2, after disconnecting
-        # the overloaded lines). A line creates a binding constraint when rho_after > 1.0:
-        #   - rho_before < 1.0  (newly overloaded): use formula to find exact binding margin.
-        #   - rho_before >= 1.0 (existing overload not relieved): fully constrained → 0.
-        # The good case (rho_after < 1.0, rho_before >= 1.0) means the overload was relieved
-        # and does NOT constrain. Lines that stay below 100% also do NOT constrain.
-        # If obs_linecut is unavailable, leave max_redispatch at inf (unconstrained).
-        self._build_lookup_caches()
-        max_redispatch = float("inf")
-        if self.obs_linecut is not None:
-            for line_name, capacity_l in name_to_capacity.items():
-                if (
-                    self.lines_we_care_about is not None
-                    and len(self.lines_we_care_about) > 0
-                ):
-                    if line_name not in self.lines_we_care_about:
-                        continue
-
-                line_id = self._line_name_to_id.get(line_name)
-                if line_id is None or capacity_l < 1e-6:
-                    continue
-                rho_before = float(self.obs_defaut.rho[line_id])
-                rho_after = float(self.obs_linecut.rho[line_id])
-                if rho_after > rho_before:
-                    # Skip pre-existing overloads unless they worsen beyond threshold
-                    n_state_rho = float(self.obs.rho[line_id])
-                    worsening_threshold = getattr(
-                        config, "PRE_EXISTING_OVERLOAD_WORSENING_THRESHOLD", 0.02
-                    )
-
-                    if n_state_rho >= 1.0:
-                        if rho_after > n_state_rho * (1 + worsening_threshold):
-                            # Worsened pre-existing: consider with ratio = capacity_l (per user request)
-                            max_redispatch = min(max_redispatch, capacity_l)
-                        else:
-                            continue
-                    elif rho_after > 1.0:
-                        if rho_before >= 1.0:
-                            # Existing overload not relieved in obs_linecut: fully constrained
-                            max_redispatch = 0.0
-                        else:
-                            # Newly overloaded line: compute binding flow margin using user-revised formula
-                            # ratio = capacity_l * (rho_after - 1) / (rho_after - rho_before)
-                            ratio = (
-                                max_overload_flow / (rho_after - rho_before)*(1- rho_before)
-                                #capacity_l*
-                                #* (rho_after - 1.0)
-                                #/ (rho_after - rho_before)
-                            )
-                            if ratio > 0:
-                                max_redispatch = min(max_redispatch, ratio)
-
+        # The smallest per-line bound (see _compute_redispatch_constraints).
         # Fallback: if no line provided a binding constraint (or obs_linecut is None),
         # max_redispatch stays at inf — this signals the "unconstrained" regime where all
         # disconnections are safe and scoring should use a linear ramp.
+        constraints = self._compute_redispatch_constraints(name_to_capacity, max_overload_flow)
+        max_redispatch = min(constraints.values(), default=float("inf"))
 
         return max_overload_flow, min_redispatch, max_redispatch
+
+    def _compute_redispatch_constraints(
+        self, name_to_capacity: Dict[str, float], max_overload_flow: float
+    ) -> Dict[str, float]:
+        """Per-line redispatch bounds, ``{line_name: max_redispatch_MW}``.
+
+        Compare obs_defaut (N-1 baseline) with obs_linecut (N-2, after disconnecting
+        the overloaded lines). A line creates a binding constraint when rho_after > 1.0:
+          - rho_before < 1.0  (newly overloaded): use formula to find exact binding margin.
+          - rho_before >= 1.0 (existing overload not relieved): fully constrained → 0.
+        The good case (rho_after < 1.0, rho_before >= 1.0) means the overload was relieved
+        and does NOT constrain. Lines that stay below 100% also do NOT constrain.
+        Empty when obs_linecut is unavailable.
+        """
+        self._build_lookup_caches()
+        constraints: Dict[str, float] = {}
+        if self.obs_linecut is None:
+            return constraints
+        for line_name, capacity_l in name_to_capacity.items():
+            if (
+                self.lines_we_care_about is not None
+                and len(self.lines_we_care_about) > 0
+            ):
+                if line_name not in self.lines_we_care_about:
+                    continue
+
+            line_id = self._line_name_to_id.get(line_name)
+            if line_id is None or capacity_l < 1e-6:
+                continue
+            rho_before = float(self.obs_defaut.rho[line_id])
+            rho_after = float(self.obs_linecut.rho[line_id])
+            if rho_after > rho_before:
+                # Skip pre-existing overloads unless they worsen beyond threshold
+                n_state_rho = float(self.obs.rho[line_id])
+                worsening_threshold = getattr(
+                    config, "PRE_EXISTING_OVERLOAD_WORSENING_THRESHOLD", 0.02
+                )
+
+                if n_state_rho >= 1.0:
+                    if rho_after > n_state_rho * (1 + worsening_threshold):
+                        # Worsened pre-existing: consider with ratio = capacity_l (per user request)
+                        constraints[line_name] = capacity_l
+                    else:
+                        continue
+                elif rho_after > 1.0:
+                    if rho_before >= 1.0:
+                        # Existing overload not relieved in obs_linecut: fully constrained
+                        constraints[line_name] = 0.0
+                    else:
+                        # Newly overloaded line: compute binding flow margin using user-revised formula
+                        # ratio = capacity_l * (rho_after - 1) / (rho_after - rho_before)
+                        ratio = (
+                            max_overload_flow / (rho_after - rho_before)*(1- rho_before)
+                            #capacity_l*
+                            #* (rho_after - 1.0)
+                            #/ (rho_after - rho_before)
+                        )
+                        if ratio > 0:
+                            constraints[line_name] = ratio
+        return constraints
 
     @staticmethod
     def _unconstrained_linear_score(

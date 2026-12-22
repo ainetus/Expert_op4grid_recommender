@@ -411,7 +411,8 @@ action_scores = {
             "min_redispatch": float,
             "max_redispatch": float,
             "peak_redispatch": float,
-            "regime": "constrained" | "unconstrained"  # scoring regime used
+            "regime": "constrained" | "unconstrained",  # scoring regime used
+            "binding_lines": {line_name: float}  # constrained only: each line's own bound
         }
     },
     "open_coupling": {

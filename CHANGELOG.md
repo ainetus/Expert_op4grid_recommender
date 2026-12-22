@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Line disconnections no longer all score 0 when no redispatch window
+  exists.** A disconnection is scored on a bell between `min_redispatch`, the
+  flow that brings the worst overload under 100 %, and `max_redispatch`, the
+  flow it may push before another line reaches 100 %. A line already near its
+  limit in N-1 can set `max_redispatch` below `min_redispatch`. The window is
+  then empty, and the bell scored every disconnection 0, so they kept their id
+  order. On a France 225/400 kV situation (2025-01-14 08:00, OPF), the
+  contingency on `REALTL71TAVEL` leaves `P.ORGL61RQROU` at 97.5 % (rho 1.026
+  with the 0.95 monitoring factor). `Piquage MONTAGNETTE (LA) — ROQUEROUSSE`
+  sits at 94.8 % and reaches 131 % once `P.ORGL61RQROU` is cut, which caps the
+  redispatch at 3.1 MW against the 12.8 MW needed. All 25 disconnections
+  scored 0, and the first ids were proposed: `ISCLES` (115.3 % once simulated),
+  `CRUA5` (96.7 %), `EDITH` (101.2 %), while 7 disconnections bring every line
+  under 95 %.
+  - **Each binding line keeps its own bound** (`DisconnectionBounds.binding_constraints`,
+    `binding_lines` in the disconnection params). A disconnection answers only
+    to the lines its redispatch reaches. One located downstream, on the
+    constrained path, of every point where a line's red loop rejoins that path
+    takes flow off the loop, so that line's bound does not apply to it. With
+    no bound left, it is scored in the unconstrained regime. On the case
+    above, the 9 disconnections downstream of `ROQUEROUSSE` stay under 97 %
+    once simulated, the 7 that solve the constraint among them.
+  - **An empty window grades instead of scoring 0**: minus how far the
+    action falls short of `min_redispatch` or exceeds `max_redispatch`, as a
+    fraction of the overloaded flow.
+  - On the case above, the proposed disconnections, besides the overloaded
+    line itself, become `RASSUL61RQROU` (91.8 %), `RQROUL61SSEST` (90.6 %),
+    `SSESTL61SSTUL` (90.8 %) and `ROGNAL61RQROU` (93.4 %), and the 7 that
+    create an overload rank last.
+    The `bare_env_small_grid_test` case (`P.SAOL31RONCI`, unconstrained) keeps
+    the same scores and the same 5 actions.
+
 ## [0.3.5] - 2026-12-22
 
 A release on top of `0.3.4.post2` with no breaking API change: a reconnection
