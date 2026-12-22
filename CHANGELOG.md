@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`NULL_FLOW_SINGLE_RECONNECTION_PATHS` (default on): the overflow graph
+  draws the loop each reconnection closes on its own.** ExpertOp4Grid's
+  null-flow step gets `single_reconnection_paths` (ainetus/ExpertOp4Grid#82).
+  A shortest path that crosses several open lines is re-routed through one at
+  a time over lines in service, and the overflow graph is coloured
+  accordingly. The setting is forwarded by both overflow-graph builders
+  (pypowsybl and grid2op).
+  - **Which release.** The option is passed only when the installed
+    ExpertOp4Grid accepts it: older releases are called as before, and the
+    release with ExpertOp4Grid#82 turns it on by default anyway. `False`
+    restores the shortest paths whatever the open lines they cross.
+  - **What it changes.** On the Vendée case below, the corridor
+    `MERLAP6 - CHEV5P6 - RECOUP6` (`CHEV5L61MERLA` + `CHEV5L61RECOU`) turns
+    coral in the overflow graph, and `CHAV5L41HERBI` gets a red loop through
+    it, so it passes the reconnection check without a detour.
+    `MERLAL61RECOU`, which alone only closes the local loop
+    `MERLAP6 - RECOUP6 - CHEV5P6`, is no longer a candidate.
+  - **What it does not change.** The red loops stay at 21 paths, and the
+    null-flow step time is unchanged.
+
 ### Fixed
 
 - **A reconnection is no longer dropped because the red loop through it runs

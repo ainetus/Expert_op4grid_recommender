@@ -21,6 +21,7 @@ import networkx as nx
 from typing import Dict, List, Tuple, Optional, Any, TYPE_CHECKING
 import pypowsybl.loadflow as lf
 
+from expert_op4grid_recommender.graph_analysis.null_flow_options import null_flow_kwargs
 from expert_op4grid_recommender.utils.injections import alphadeesp_node_injections
 
 if TYPE_CHECKING:
@@ -806,7 +807,8 @@ def build_overflow_graph_pypowsybl(env: 'SimulationEnvironment',
         g_overflow.add_relevant_null_flow_lines_all_paths(
             g_distribution_graph,
             non_connected_lines=non_connected_reconnectable_lines,
-            non_reconnectable_lines=lines_non_reconnectable
+            non_reconnectable_lines=lines_non_reconnectable,
+            **null_flow_kwargs(g_overflow),
         )
         g_overflow.keep_overloads_components()  # remove unecessary components
         # Recreate distribution graph after adding lines

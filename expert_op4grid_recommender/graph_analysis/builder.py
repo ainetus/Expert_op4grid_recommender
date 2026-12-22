@@ -14,6 +14,7 @@ from alphaDeesp.core.grid2op.Grid2opSimulation import Grid2opSimulation
 from alphaDeesp.core.graphsAndPaths import OverFlowGraph, Structured_Overload_Distribution_Graph
 #from ..config import PARAM_OPTIONS_EXPERT_OP
 from expert_op4grid_recommender.config import PARAM_OPTIONS_EXPERT_OP
+from expert_op4grid_recommender.graph_analysis.null_flow_options import null_flow_kwargs
 
 def inhibit_swapped_flows(df_of_g):
     df_of_g.loc[df_of_g.new_flows_swapped, "delta_flows"] = -df_of_g[df_of_g.new_flows_swapped]["delta_flows"]
@@ -120,7 +121,8 @@ def build_overflow_graph(env, obs_overloaded, overloaded_line_ids, non_connected
     if len(non_connected_reconnectable_lines)>=0:
         g_overflow.add_relevant_null_flow_lines_all_paths(g_distribution_graph,
                                                           non_connected_lines=non_connected_reconnectable_lines,
-                                                          non_reconnectable_lines=lines_non_reconnectable)
+                                                          non_reconnectable_lines=lines_non_reconnectable,
+                                                          **null_flow_kwargs(g_overflow))
 
         g_overflow.keep_overloads_components()#remove unecessary components
         g_distribution_graph = Structured_Overload_Distribution_Graph(g_overflow.g,possible_hubs=c_path_init)
