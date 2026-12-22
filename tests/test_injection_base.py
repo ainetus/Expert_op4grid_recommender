@@ -126,6 +126,9 @@ class _StubDisco:
         self.capacity_calls += 1
         return {"L1": 40.0}
 
+    def _compute_redispatch_constraints(self, name_to_capacity, max_overload_flow):
+        return {"L2": 50.0}
+
 
 def test_get_disconnection_bounds_returns_frozen_holder():
     stub = _StubDisco()
@@ -135,6 +138,7 @@ def test_get_disconnection_bounds_returns_frozen_holder():
     assert bounds.min_redispatch == 10.0
     assert bounds.max_redispatch == 50.0
     assert bounds.capacity_map == {"L1": 40.0}
+    assert bounds.binding_constraints == {"L2": 50.0}
 
 
 def test_get_disconnection_bounds_is_memoised():

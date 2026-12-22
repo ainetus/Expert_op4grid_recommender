@@ -5,7 +5,8 @@
 # you can obtain one at http://mozilla.org/MPL/2.0/.
 # SPDX-License-Identifier: MPL-2.0
 """Line disconnection discovery and scoring mixin."""
-from typing import Dict, List
+from collections import defaultdict
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 from expert_op4grid_recommender.utils.helpers import sort_actions_by_score
 
@@ -16,11 +17,19 @@ class LineDisconnectionMixin:
         """
         Computes a heuristic score for a line disconnection action based on its redispatch flow.
 
-        Two scoring regimes exist:
+        ``max_redispatch`` is the action's own bound: that of the lines its
+        redispatch reaches (see :meth:`_disconnection_max_redispatch`). Three
+        scoring regimes follow:
 
-        **Constrained** (``max_redispatch < inf``):
+        **Constrained** (``min_redispatch < max_redispatch < inf``):
         An asymmetric bell curve between ``min_redispatch`` and ``max_redispatch``,
         peaking closer to ``max_redispatch``.  Negative outside.
+
+        **Empty window** (``max_redispatch <= min_redispatch``):
+        No redispatch both relieves the worst overload and keeps the lines the
+        action loads under 100 %. The bell would score every such action 0 and
+        leave them unsorted; the score is instead minus how far the action
+        misses the two bounds, as a fraction of the overloaded flow.
 
         **Unconstrained** (``max_redispatch == inf``):
         No line in the overflow graph gets overloaded from the redispatch, so
@@ -48,7 +57,7 @@ class LineDisconnectionMixin:
         _bounds = self._get_disconnection_bounds()
         max_overload_flow = _bounds.max_overload_flow
         min_redispatch = _bounds.min_redispatch
-        max_redispatch = _bounds.max_redispatch
+        max_redispatch = self._disconnection_max_redispatch(lines_in_action)
 
         if max_overload_flow < 1e-6:
             return 0.0
@@ -76,11 +85,145 @@ class LineDisconnectionMixin:
             if lines_in_action.intersection(overloaded_line_names):
                 score += 1.0
             return score
+        elif max_redispatch <= min_redispatch:
+            # Empty window: 0 when the action sits on the bounds, more negative
+            # the more it falls short of min_redispatch or exceeds max_redispatch.
+            shortfall = max(0.0, min_redispatch - observed_flow)
+            excess = max(0.0, observed_flow - max_redispatch)
+            return -(shortfall + excess) / max_overload_flow
         else:
             # Constrained regime: bell curve between min and max
             return self._asymmetric_bell_score(
                 observed_flow, min_redispatch, max_redispatch
             )
+
+    def _disconnection_max_redispatch(self, lines_in_action: Iterable[str]) -> float:
+        """The redispatch this action may push before a line it loads reaches 100 %.
+
+        The global ``max_redispatch`` is the smallest bound over every line that
+        cutting the overloaded lines loads past 100 %. A disconnection located
+        downstream, on the constrained path, of every point where such a line's
+        red loop rejoins that path takes flow off the loop instead of pushing
+        flow into it: that line's bound does not apply to it. Falls back to the
+        global bound when the binding lines are unknown.
+        """
+        bounds = self._get_disconnection_bounds()
+        if not bounds.binding_constraints:
+            return bounds.max_redispatch
+        return min(
+            (
+                max_flow
+                for line, max_flow in bounds.binding_constraints.items()
+                if not self._lines_downstream_of(lines_in_action, self._red_loop_ends(line))
+            ),
+            default=float("inf"),
+        )
+
+    def _red_loop_ends(self, line_name: str) -> FrozenSet[Any]:
+        """Constrained-path nodes where the red loop through ``line_name`` rejoins it.
+
+        Follows the coral (positive redispatch) edges from the line's head, in the
+        direction of the redispatched flow, and stops at the first constrained-path
+        node of each branch. Empty — the line's bound then applies to every
+        disconnection — when the constrained path or the red components are
+        unavailable, or when the loop does not bypass the overloaded lines (a cut
+        of these lines could not have loaded it: the reading is off).
+        """
+        if not hasattr(self, "_cached_red_loop_ends"):
+            self._cached_red_loop_ends: Dict[str, FrozenSet[Any]] = {}
+        if line_name not in self._cached_red_loop_ends:
+            successors = self._constrained_path_successors()
+            red = getattr(self.g_distribution_graph, "g_only_red_components", None)
+            ends: Set[Any] = set()
+            if successors is not None and red is not None:
+                path_nodes = set(successors).union(*successors.values())
+                stack = [head for _tail, head in self._overflow_edges_by_name().get(line_name, [])]
+                seen: Set[Any] = set()
+                while stack:
+                    node = stack.pop()
+                    if node in seen:
+                        continue
+                    seen.add(node)
+                    if node in path_nodes:
+                        ends.add(node)
+                    elif node in red:
+                        stack.extend(red.successors(node))
+            overloaded_line_names = {
+                self.obs_defaut.name_line[i] for i in self.lines_overloaded_ids
+            }
+            if ends and self._lines_downstream_of(overloaded_line_names, ends):
+                ends = set()
+            self._cached_red_loop_ends[line_name] = frozenset(ends)
+        return self._cached_red_loop_ends[line_name]
+
+    def _lines_downstream_of(self, line_names: Iterable[str], nodes: Iterable[Any]) -> bool:
+        """True when every edge of every line starts downstream of every node.
+
+        "Downstream" follows the constrained path in the direction of the flow;
+        a node is downstream of itself. False for no node, no line, or a line
+        absent from the overflow graph.
+        """
+        nodes = list(nodes)
+        line_names = list(line_names)
+        if not nodes or not line_names:
+            return False
+        edges_by_name = self._overflow_edges_by_name()
+        for line in line_names:
+            edges = edges_by_name.get(line)
+            if not edges:
+                return False
+            for tail, _head in edges:
+                if not all(tail in self._constrained_path_downstream(node) for node in nodes):
+                    return False
+        return True
+
+    def _constrained_path_successors(self) -> Optional[Dict[Any, Set[Any]]]:
+        """Downstream adjacency of the constrained path, or None when unknown.
+
+        The amont edges, the overloaded edges and the aval edges, each oriented
+        with the flow (``ConstrainedPath`` of the distribution graph).
+        """
+        if not hasattr(self, "_cached_constrained_path_successors"):
+            successors: Optional[Dict[Any, Set[Any]]] = None
+            get_path = getattr(self.g_distribution_graph, "get_constrained_path", None)
+            path = get_path() if callable(get_path) else None
+            amont = getattr(path, "amont_edges", None)
+            aval = getattr(path, "aval_edges", None)
+            constrained = getattr(path, "constrained_edge", None)
+            if amont is not None and aval is not None and constrained:
+                if not isinstance(constrained, list):
+                    constrained = [constrained]
+                successors = defaultdict(set)
+                for edge in list(amont) + list(constrained) + list(aval):
+                    successors[edge[0]].add(edge[1])
+            self._cached_constrained_path_successors = successors
+        return self._cached_constrained_path_successors
+
+    def _constrained_path_downstream(self, node: Any) -> Set[Any]:
+        """``node`` and every node the constrained path reaches from it."""
+        if not hasattr(self, "_cached_constrained_path_downstream"):
+            self._cached_constrained_path_downstream: Dict[Any, Set[Any]] = {}
+        if node not in self._cached_constrained_path_downstream:
+            successors = self._constrained_path_successors() or {}
+            reached: Set[Any] = set()
+            stack = [node]
+            while stack:
+                current = stack.pop()
+                if current not in reached:
+                    reached.add(current)
+                    stack.extend(successors.get(current, ()))
+            self._cached_constrained_path_downstream[node] = reached
+        return self._cached_constrained_path_downstream[node]
+
+    def _overflow_edges_by_name(self) -> Dict[str, List[Tuple[Any, Any]]]:
+        """``{line_name: [(tail, head), …]}`` over the overflow graph's edges."""
+        if not hasattr(self, "_cached_overflow_edges_by_name"):
+            self._get_edge_data_cache()
+            edges_by_name: Dict[str, List[Tuple[Any, Any]]] = defaultdict(list)
+            for key, name in self._cached_edge_names.items():
+                edges_by_name[name].append((key[0], key[1]))
+            self._cached_overflow_edges_by_name = dict(edges_by_name)
+        return self._cached_overflow_edges_by_name
 
     def find_relevant_disconnections(self, lines_constrained_path_names: List[str]):
         """
@@ -205,6 +348,9 @@ class LineDisconnectionMixin:
                     "min_redispatch": min_redispatch,
                     "max_redispatch": max_redispatch,
                     "peak_redispatch": peak_redispatch,
+                    # Each line's own bound: a disconnection that its redispatch
+                    # does not reach is not held to it.
+                    "binding_lines": dict(_bounds.binding_constraints),
                 }
         else:
             self.params_disconnections = {}

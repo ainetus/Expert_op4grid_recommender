@@ -1110,6 +1110,152 @@ class TestOverloadDisconnectionPriority:
         assert d.scores_disconnections["disco_L0"] > d.scores_disconnections["disco_L1"]
 
 
+class _LoopConstrainedPath:
+    """The ``ConstrainedPath`` attributes the per-disconnection bound reads."""
+
+    def __init__(self, amont_edges, constrained_edge, aval_edges):
+        self.amont_edges = amont_edges
+        self.constrained_edge = constrained_edge
+        self.aval_edges = aval_edges
+
+
+class _LoopDistributionGraph(MockDistributionGraph):
+    """Distribution graph with a constrained path and its red components."""
+
+    def __init__(self, path, red_edges):
+        super().__init__()
+        self._path = path
+        self.g_only_red_components = nx.MultiDiGraph(red_edges)
+
+    def get_constrained_path(self):
+        return self._path
+
+
+class TestPerDisconnectionRedispatchBound:
+    """A disconnection answers only to the bounds of the lines its redispatch reaches.
+
+    Substations 0..4, edges pointing with the flow::
+
+        0 --L_UP--> 1 ==L_OV==> 2 --L_DOWN--> 3     constrained path, L_OV overloaded
+        0 --L_IN--> 4 --L_LOOP--> 2                  red loop around L_UP and L_OV
+
+    Cutting L_OV loads L_LOOP from 0.99 to 1.4. Its bound,
+    100 / (1.4 - 0.99) * (1 - 0.99) = 2.44 MW, is under the 10 MW that bring
+    L_OV (rho 1.1) back under 100 %: an empty window, where every
+    disconnection used to score 0.
+    """
+
+    NAMES = ["L_UP", "L_OV", "L_DOWN", "L_IN", "L_LOOP"]
+    CAPACITIES = [-60.0, -100.0, -80.0, 40.0, 40.0]
+    LOOP_BOUND = 100.0 / (1.4 - 0.99) * (1 - 0.99)
+
+    def _make_discoverer(self, rho_loop_before=0.99, loop_head=2, with_path=True,
+                         dict_action=None):
+        ends = [(0, 1), (1, 2), (2, 3), (0, 4), (4, loop_head)]
+        name_sub = [f"S{i}" for i in range(5)]
+
+        def observation(rho):
+            return MockObservation(
+                name_sub=name_sub,
+                name_line=self.NAMES,
+                rho=np.array(rho, dtype=float),
+                line_or_to_subid=[u for u, _ in ends],
+                line_ex_to_subid=[v for _, v in ends],
+            )
+
+        obs_defaut = observation([0.5, 1.1, 0.6, 0.5, rho_loop_before])
+        edge_data = {
+            end: {0: {"name": name, "capacity": capacity}}
+            for end, name, capacity in zip(ends, self.NAMES, self.CAPACITIES)
+        }
+        if with_path:
+            path = _LoopConstrainedPath([(0, 1, 0)], (1, 2, 0), [(2, 3, 0)])
+            g_dist = _LoopDistributionGraph(path, [(0, 4), (4, loop_head)])
+        else:
+            g_dist = MockDistributionGraph()
+        return ActionDiscoverer(
+            env=MockEnv(name_line=self.NAMES, name_sub=name_sub),
+            obs=obs_defaut,
+            obs_defaut=obs_defaut,
+            obs_linecut=observation([0.5, 0.0, 0.6, 0.8, 1.4]),
+            classifier=ActionClassifier(MockActionSpace()),
+            timestep=0,
+            lines_defaut=[],
+            lines_overloaded_ids=[1],
+            act_reco_maintenance=MockActionObject(),
+            non_connected_reconnectable_lines=[],
+            all_disconnected_lines=[],
+            dict_action=dict_action or {},
+            actions_unfiltered=set(dict_action or {}),
+            hubs=[],
+            g_overflow=MockOverflowGraph(edge_data=edge_data),
+            g_distribution_graph=g_dist,
+            simulator_data={},
+            check_action_simulation=False,
+        )
+
+    def test_global_bounds_are_unchanged_and_name_their_line(self):
+        d = self._make_discoverer()
+        max_overload_flow, min_redispatch, max_redispatch = d._compute_disconnection_flow_bounds()
+        assert (max_overload_flow, min_redispatch) == pytest.approx((100.0, 10.0))
+        assert max_redispatch == pytest.approx(self.LOOP_BOUND)
+        assert d._get_disconnection_bounds().binding_constraints == {
+            "L_LOOP": pytest.approx(self.LOOP_BOUND)
+        }
+
+    def test_downstream_disconnection_escapes_the_loop_bound(self):
+        """L_DOWN starts where the loop rejoins the path: unconstrained, 80 / 100."""
+        d = self._make_discoverer()
+        assert d.compute_disconnection_score({"L_DOWN"}) == pytest.approx(0.8)
+
+    def test_empty_window_grades_instead_of_scoring_zero(self):
+        """Upstream of the loop's end, the bound holds and the window is empty."""
+        d = self._make_discoverer()
+        score_up = d.compute_disconnection_score({"L_UP"})
+        score_overload = d.compute_disconnection_score({"L_OV"})
+        assert score_up == pytest.approx(-(60.0 - self.LOOP_BOUND) / 100.0)
+        assert score_overload == pytest.approx(-(100.0 - self.LOOP_BOUND) / 100.0)
+        assert 0.0 > score_up > score_overload
+
+    def test_open_window_keeps_the_bell(self):
+        """With a 20 MW bound the window [10, 20] is open: the bell scores L_UP."""
+        d = self._make_discoverer(rho_loop_before=0.9)
+        assert d.compute_disconnection_score({"L_UP"}) == pytest.approx(
+            ActionDiscoverer._asymmetric_bell_score(60.0, 10.0, 20.0)
+        )
+        assert d.compute_disconnection_score({"L_DOWN"}) == pytest.approx(0.8)
+
+    def test_bound_holds_for_every_disconnection_without_a_constrained_path(self):
+        d = self._make_discoverer(with_path=False)
+        assert d.compute_disconnection_score({"L_DOWN"}) == pytest.approx(
+            -(80.0 - self.LOOP_BOUND) / 100.0
+        )
+
+    def test_loop_that_does_not_bypass_the_overload_keeps_the_bound(self):
+        """A loop read as ending at L_OV's tail could not be loaded by its cut."""
+        d = self._make_discoverer(loop_head=1)
+        assert d.compute_disconnection_score({"L_DOWN"}) == pytest.approx(
+            -(80.0 - self.LOOP_BOUND) / 100.0
+        )
+
+    def test_find_relevant_disconnections_ranks_downstream_first(self):
+        dict_action = {
+            f"disco_{name}": {
+                "type": "open_line",
+                "description_unitaire": f"Ouverture {name}",
+                "content": {"set_bus": {"lines_ex_id": {name: -1}}},
+            }
+            for name in ("L_UP", "L_OV", "L_DOWN")
+        }
+        d = self._make_discoverer(dict_action=dict_action)
+        d.find_relevant_disconnections(lines_constrained_path_names=["L_UP", "L_OV", "L_DOWN"])
+        assert list(d.identified_disconnections) == ["disco_L_DOWN", "disco_L_UP", "disco_L_OV"]
+        assert 0.0 not in d.scores_disconnections.values()
+        assert d.params_disconnections["binding_lines"] == {
+            "L_LOOP": pytest.approx(self.LOOP_BOUND)
+        }
+
+
 class TestNodeMergingScore:
     """Tests for the compute_node_merging_score method."""
 

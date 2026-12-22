@@ -215,12 +215,17 @@ class DisconnectionBounds:
       overloaded line; the reference flow that scores 1.0.
     * ``min_redispatch`` — flow needed to bring the worst overload below 100 %.
     * ``max_redispatch`` — flow the system absorbs before a new line hits 100 %
-      (``inf`` when unconstrained).
+      (``inf`` when unconstrained): the smallest of ``binding_constraints``.
     * ``capacity_map`` — ``{line_name: max_abs_capacity_MW}`` on the overflow
       graph.
+    * ``binding_constraints`` — ``{line_name: max_redispatch_MW}``, one bound
+      per line that cutting the overloaded lines loads past 100 %. A
+      disconnection answers only to the lines its redispatch reaches (see
+      ``LineDisconnectionMixin._disconnection_max_redispatch``).
     """
 
     max_overload_flow: float
     min_redispatch: float
     max_redispatch: float
     capacity_map: Dict[str, float]
+    binding_constraints: Dict[str, float] = field(default_factory=dict)

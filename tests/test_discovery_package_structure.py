@@ -76,6 +76,12 @@ MIXIN_EXPECTED_METHODS: dict[type, set[str]] = {
     LineDisconnectionMixin: {
         "compute_disconnection_score",
         "find_relevant_disconnections",
+        "_disconnection_max_redispatch",
+        "_red_loop_ends",
+        "_lines_downstream_of",
+        "_constrained_path_successors",
+        "_constrained_path_downstream",
+        "_overflow_edges_by_name",
     },
     NodeMergingMixin: {
         "compute_node_merging_score",
@@ -137,6 +143,7 @@ BASE_SHARED_HELPERS: set[str] = {
     "_build_line_capacity_map",
     "_get_edge_data_cache",
     "_compute_disconnection_flow_bounds",
+    "_compute_redispatch_constraints",
     "_get_assets_on_bus_for_sub",
     "_get_subs_impacted_from_action_desc",
     "_get_action_topo_vect",
@@ -262,8 +269,8 @@ def test_no_method_is_defined_in_two_places():
 
 
 def test_method_count_matches_original_class():
-    """Sanity check: the new package distributes exactly 60 methods
-    across the base + mixins. The base contributes ``__init__`` plus 36
+    """Sanity check: the new package distributes exactly 67 methods
+    across the base + mixins. The base contributes ``__init__`` plus 37
     helpers (the original 24 plus ``_get_subs_with_dispatchable_gens``,
     ``_get_voltage_level_metadata`` and ``_get_site_higher_voltage_map``
     added for redispatching, ``_cap_candidates_for_simulation`` that
@@ -279,8 +286,11 @@ def test_method_count_matches_original_class():
     ``_get_evacuation_antennas_by_sub`` that indexes the evacuation antennas
     used as levers, and the 3 reconnection-path bypass helpers
     ``_build_bypass_adjacency`` / ``_find_local_bypass`` /
-    ``_find_segment_bypass``); the nine mixins together contribute the remaining 18
-    family methods (1 + 2 + 8 + 2 + 1 + 1 + 1 + 1 + 1), and
+    ``_find_segment_bypass``, and ``_compute_redispatch_constraints`` that
+    keeps the line behind each disconnection bound); the nine mixins together
+    contribute the remaining 24 family methods (1 + 8 + 8 + 2 + 1 + 1 + 1 + 1 +
+    1 — line disconnection adds 6 helpers that hold each disconnection only to
+    the bounds of the lines its redispatch reaches), and
     InjectionDiscoveryBase adds 5 shared injection helpers (2 for the overload
     preamble, 3 for the evacuation-antenna levers). The FamilyResult @property
     bridges and the injection
@@ -297,9 +307,9 @@ def test_method_count_matches_original_class():
     # the shared-baseline topological-check helper + _get_disconnection_bounds
     # + InjectionDiscoveryBase's 2 shared injection helpers (R5) + the baseline
     # release helper (R4) + the 4 evacuation-antenna lever helpers + the 3
-    # reconnection-path bypass helpers).
+    # reconnection-path bypass helpers + the 7 per-disconnection bound helpers).
     assert "__init__" in DiscovererBase.__dict__
-    assert non_dunder + 1 == 60
+    assert non_dunder + 1 == 67
 
 
 # ---------------------------------------------------------------------------
