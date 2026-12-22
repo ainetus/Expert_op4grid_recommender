@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.3.5] - 2026-12-22
+
+A release on top of `0.3.4.post2` with no breaking API change: a reconnection
+whose red loop runs over a second open line that lines in service bypass is no
+longer dropped. The reconnection check accepts a detour of lines in service
+(#135, `RECONNECTION_BYPASS_MAX_HOPS`), and the overflow graph draws the loop
+each reconnection closes on its own (#136, `NULL_FLOW_SINGLE_RECONNECTION_PATHS`,
+through expertop4grid 0.3.5, now the floor). Recommendations change only on such
+loops (`RECONNECTION_BYPASS_MAX_HOPS=0` and
+`NULL_FLOW_SINGLE_RECONNECTION_PATHS=False` restore 0.3.4.post2). See
+`docs/release-notes/v0.3.5.md`.
 
 ### Added
 

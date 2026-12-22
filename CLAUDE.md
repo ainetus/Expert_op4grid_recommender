@@ -546,8 +546,21 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.4` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.5` (see `CHANGELOG.md` for full history)
 
+> **v0.3.5 highlights** (reconnections that close a loop on their own, #135 +
+> #136): a reconnection whose red loop runs over a second open line is no
+> longer dropped when lines in service bypass that line. The reconnection check
+> accepts a detour of at most `RECONNECTION_BYPASS_MAX_HOPS` (3) lines in
+> service, off the constrained path and the rest of the path (about 10 ms on a
+> full-France graph, logged as `Bypass check: …`). expertop4grid **0.3.5** (now
+> the floor) re-routes a null-flow path cut by several open lines through one at
+> a time (`NULL_FLOW_SINGLE_RECONNECTION_PATHS`, on), so the overflow graph
+> draws the loop each reconnection closes on its own. On the Vendée case (SRJ
+> 2026-07-09 03:30, overload on `CHAV5L42MERLA`), an end-to-end run with #135
+> ranks `reco_CHAV5L41HERBI` first, bringing the overloaded line from ρ 1.155
+> to 0.928. See `docs/release-notes/v0.3.5.md`.
+>
 > **v0.3.4 highlights** (evacuation antennas, #129): parts of the grid tied to
 > the constrained path through a single node (or several when insensitive),
 > whose net production leaves through it, are detected on both sides of the
