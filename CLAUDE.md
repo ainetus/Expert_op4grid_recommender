@@ -279,6 +279,7 @@ USE_DC_LOAD_FLOW = False
 DO_VISUALIZATION = True
 CHECK_ACTION_SIMULATION = True
 IGNORE_RECONNECTIONS = False
+RECONNECTION_BYPASS_MAX_HOPS = 3    # open red-loop segment bypassed by a detour of <= 3 lines in service (unreleased; 0 = parallel line only)
 N_PRIORITIZED_ACTIONS = 5
 USE_VOLTAGE_LEVEL_NAMES_IN_GRAPH = True  # readable VL names as overflow-graph node labels (v0.2.4+)
 

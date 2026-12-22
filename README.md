@@ -498,7 +498,7 @@ action_scores = {
 
 ### Line Reconnection Score (delta-theta)
 
-**Filtering:** Only disconnected lines that are reconnectable and appear on dispatch paths of the overflow graph are considered. Among those, each candidate is checked for a valid red loop path: the path must not be blocked by other disconnected lines that have no active bypass. Additionally, the dispatch flow at the path extremities must exceed a minimum threshold (default 10% of the global max dispatch flow) to ensure the reconnection would have a significant impact.
+**Filtering:** Only disconnected lines that are reconnectable and appear on dispatch paths of the overflow graph are considered. Among those, each candidate is checked for a valid red loop path: the path must not be blocked by other disconnected lines that have no active bypass. A bypass is a line in service between the same two substations, or a detour of at most `RECONNECTION_BYPASS_MAX_HOPS` lines in service (default 3, `0` keeps only parallel lines) that stays off the constrained path and off the rest of the path — such detours stay gray in the overflow graph, so no red loop runs through them. Additionally, the dispatch flow at the path extremities must exceed a minimum threshold (default 10% of the global max dispatch flow) to ensure the reconnection would have a significant impact.
 
 **Scoring:** The remaining candidates are scored by the **voltage angle difference** (delta-theta) across the line's endpoints:
 

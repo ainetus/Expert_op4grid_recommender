@@ -660,6 +660,93 @@ class DiscovererBase:
         pair = (min(node_a, node_b), max(node_a, node_b))
         return self._active_edges_cache.get(pair, [])
 
+    def _build_bypass_adjacency(self) -> Dict[Any, Set[Any]]:
+        """Undirected adjacency of the lines a detour may use around an open segment.
+
+        Keeps the lines in service after the contingency (not dashed / dotted,
+        not a disconnected or contingency line, not out of service in
+        ``obs_defaut``) that are off the constrained path: blue and black edges
+        are left out, so a detour never runs along the flow the reconnection
+        should relieve. Edge orientation follows the flow redispatch, which does
+        not matter for closing a loop, hence undirected.
+        """
+        open_lines = set(self.all_disconnected_lines or []) | set(self.lines_defaut or [])
+        line_status = getattr(self.obs_defaut, "line_status", None)
+        if line_status is not None:
+            out_of_service = ~np.asarray(line_status, dtype=bool)
+            open_lines.update(np.asarray(self.obs_defaut.name_line)[out_of_service].tolist())
+
+        adjacency: Dict[Any, Set[Any]] = defaultdict(set)
+        for u, v, data in self.g_overflow.g.edges(data=True):
+            if (
+                data.get("style", "") in ("dashed", "dotted")
+                or data.get("color") in ("blue", "black")
+                or data.get("name") in open_lines
+            ):
+                continue
+            adjacency[u].add(v)
+            adjacency[v].add(u)
+        return adjacency
+
+    @staticmethod
+    def _find_local_bypass(
+        adjacency: Dict[Any, Set[Any]],
+        node_a: Any,
+        node_b: Any,
+        max_hops: int,
+        forbidden: Set[Any] = frozenset(),
+    ) -> Optional[List[Any]]:
+        """Shortest path of at most ``max_hops`` edges from ``node_a`` to ``node_b``.
+
+        Breadth-first search on ``adjacency`` that never enters ``forbidden``.
+        Returns the node path ``[node_a, ..., node_b]``, or None.
+        """
+        previous = {node_a: None}
+        frontier = [node_a]
+        for _ in range(max_hops):
+            next_frontier = []
+            for node in frontier:
+                for neighbour in adjacency.get(node, ()):
+                    if neighbour in previous or neighbour in forbidden:
+                        continue
+                    previous[neighbour] = node
+                    if neighbour == node_b:
+                        path = [node_b]
+                        while previous[path[-1]] is not None:
+                            path.append(previous[path[-1]])
+                        return path[::-1]
+                    next_frontier.append(neighbour)
+            frontier = next_frontier
+        return None
+
+    def _find_segment_bypass(
+        self,
+        sub_a: str,
+        sub_b: str,
+        path: List[str],
+        adjacency: Dict[Any, Set[Any]],
+        max_hops: int,
+    ) -> Optional[List[str]]:
+        """In-service detour around the open segment ``sub_a``-``sub_b`` of ``path``.
+
+        Substation names in and out. The detour avoids the other substations of
+        ``path``, so the loop the reconnection closes stays a simple one.
+        """
+        self._build_lookup_caches()
+        node_a = self._sub_name_to_id.get(sub_a)
+        node_b = self._sub_name_to_id.get(sub_b)
+        if max_hops <= 0 or node_a is None or node_b is None:
+            return None
+        forbidden = {
+            self._sub_name_to_id[sub]
+            for sub in path
+            if sub not in (sub_a, sub_b) and sub in self._sub_name_to_id
+        }
+        detour = self._find_local_bypass(adjacency, node_a, node_b, max_hops, forbidden)
+        if detour is None:
+            return None
+        return [str(self.obs.name_sub[node]) for node in detour]
+
     def _is_sublist(self, small: List, large: List) -> bool:
         """Checks if 'small' is a contiguous sublist of 'large'."""
         n = len(small)
@@ -715,7 +802,13 @@ class DiscovererBase:
     def _has_blocking_disconnected_line(
         self, found_path: List[str], line_reco: str
     ) -> Tuple[bool, Optional[str]]:
-        """Checks if a path is blocked by other disconnected lines."""
+        """Checks if a path is blocked by other disconnected lines.
+
+        A segment opened by another line does not block the path when lines in
+        service bypass it (see ``config.RECONNECTION_BYPASS_MAX_HOPS``).
+        """
+        max_bypass_hops = config.RECONNECTION_BYPASS_MAX_HOPS
+        bypass_adjacency = None
         for line in self.all_disconnected_lines:
             if line == line_reco:
                 continue
@@ -729,6 +822,13 @@ class DiscovererBase:
             ):
                 continue
             if not self._get_active_edges_between(sub_or, sub_ex):  # Pass names
+                if max_bypass_hops > 0:
+                    if bypass_adjacency is None:
+                        bypass_adjacency = self._build_bypass_adjacency()
+                    if self._find_segment_bypass(
+                        sub_or, sub_ex, found_path, bypass_adjacency, max_bypass_hops
+                    ):
+                        continue
                 return True, line
         return False, None
 

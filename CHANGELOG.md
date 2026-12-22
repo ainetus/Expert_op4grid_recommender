@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A reconnection is no longer dropped because the red loop through it runs
+  over a second open line that lines in service bypass.** The null-flow search
+  keeps one shortest path per source / target pair, an open line costing a hop
+  like any other, so it can thread a pocket through two open lines when one of
+  them has an in-service detour one hop longer. That detour stays gray, outside
+  the red loops, and the reconnection check found every path through the
+  candidate "potentially blocked" by the other open line, each of the two lines
+  blocking the other. On a Vendée case (situation SRJ 2026-07-09 03:30,
+  overload on `CHAV5L42MERLA`), `CHAV5L41HERBI` was skipped as blocked by
+  `MERLAL61RECOU`, although `MERLAP6` and `RECOUP6` stay linked through
+  `CHEV5P6` (`CHEV5L61MERLA` + `CHEV5L61RECOU`, in service); a manual AC check
+  shows that closing `CHAV5L41HERBI` alone brings the overloaded line down to
+  89 %. An open segment no longer blocks a path when a detour of at most
+  `RECONNECTION_BYPASS_MAX_HOPS` lines in service (new setting, default 3; `0`
+  restores the parallel-line-only test) joins its two ends off the constrained
+  path (blue / black edges) and off the rest of the path; the contingency lines
+  and every line out of service after the contingency are kept out of detours.
+  On that case `CHAV5L41HERBI` passes (`MERLAL61RECOU` bypassed via
+  `MERLAP6-CHEV5P6-RECOUP6`), while `MERLAL61RECOU`, which only closes the
+  local loop `MERLAP6-RECOUP6-CHEV5P6`, and `CHOLEY642`, in parallel with three
+  transformers in service behind `CHAV5L41HERBI`, stay blocked; an unbounded
+  connectivity test would have let all seven candidates through. The candidates
+  and the red loops are unchanged. The check adds one pass over the graph, only
+  when an open segment lies on a red-loop path, plus bounded searches reused
+  across the paths that share a segment (about 10 ms and 9 searches on that
+  9 519-edge graph), logged as `Bypass check: …`.
+
 ## [0.3.4.post2] - 2026-11-21
 
 ### Fixed
