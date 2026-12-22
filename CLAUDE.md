@@ -280,7 +280,7 @@ DO_VISUALIZATION = True
 CHECK_ACTION_SIMULATION = True
 IGNORE_RECONNECTIONS = False
 RECONNECTION_BYPASS_MAX_HOPS = 3    # open red-loop segment bypassed by a detour of <= 3 lines in service (unreleased; 0 = parallel line only)
-NULL_FLOW_SINGLE_RECONNECTION_PATHS = True  # null-flow paths re-routed through one open line at a time (ExpertOp4Grid single_reconnection_paths; unreleased)
+NULL_FLOW_SINGLE_RECONNECTION_PATHS = True  # null-flow paths re-routed through one open line at a time (ExpertOp4Grid single_reconnection_paths, expertop4grid >= 0.3.5)
 N_PRIORITIZED_ACTIONS = 5
 USE_VOLTAGE_LEVEL_NAMES_IN_GRAPH = True  # readable VL names as overflow-graph node labels (v0.2.4+)
 
@@ -526,9 +526,11 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
   dependency as of 0.3.0 — its `numpy==1.26.4` pin conflicts with `numpy>=2.0.0`;
   it is only needed by the legacy grid2op+pypowsybl assistant-env bridge, install
   it manually in a `numpy<2` env if required)
-- `expertop4grid >= 0.3.4` (contains alphaDeesp; pulls grid2op + lightsim2grid
+- `expertop4grid >= 0.3.5` (contains alphaDeesp; pulls grid2op + lightsim2grid
   transitively — so a base install is not grid2op-free at the wheel level;
-  0.3.4 is the release whose renderer draws the evacuation antennas)
+  0.3.4 is the release whose renderer draws the evacuation antennas, 0.3.5 the
+  one whose null-flow step re-routes a path cut by several open lines through
+  one at a time)
 - `matplotlib >= 3.8.0`, `pydantic >= 2.0`, `pydantic-settings >= 2.0`
 
 **Extras:**
@@ -544,8 +546,21 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.4` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.5` (see `CHANGELOG.md` for full history)
 
+> **v0.3.5 highlights** (reconnections that close a loop on their own, #135 +
+> #136): a reconnection whose red loop runs over a second open line is no
+> longer dropped when lines in service bypass that line. The reconnection check
+> accepts a detour of at most `RECONNECTION_BYPASS_MAX_HOPS` (3) lines in
+> service, off the constrained path and the rest of the path (about 10 ms on a
+> full-France graph, logged as `Bypass check: …`). expertop4grid **0.3.5** (now
+> the floor) re-routes a null-flow path cut by several open lines through one at
+> a time (`NULL_FLOW_SINGLE_RECONNECTION_PATHS`, on), so the overflow graph
+> draws the loop each reconnection closes on its own. On the Vendée case (SRJ
+> 2026-07-09 03:30, overload on `CHAV5L42MERLA`), an end-to-end run with #135
+> ranks `reco_CHAV5L41HERBI` first, bringing the overloaded line from ρ 1.155
+> to 0.928. See `docs/release-notes/v0.3.5.md`.
+>
 > **v0.3.4 highlights** (evacuation antennas, #129): parts of the grid tied to
 > the constrained path through a single node (or several when insensitive),
 > whose net production leaves through it, are detected on both sides of the

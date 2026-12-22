@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "expert_op4grid_recommender"
-version = "0.3.4.post2"
+version = "0.3.5"
 authors = [
     { name="RTE", email="rte@rte-france.com" },
 ]
@@ -43,7 +43,10 @@ dependencies = [
     # pins 0.3.2.post3) and resolve the pyproject/requirements disagreement (M4).
     # 0.3.4: the overflow-graph renderer draws the evacuation antennas
     # (OverflowGraphRenderer.prepare_for_plot, in_evacuation_antenna).
-    "expertop4grid>=0.3.4",
+    # 0.3.5: the null-flow step re-routes a path cut by several open lines
+    # through one at a time (single_reconnection_paths,
+    # NULL_FLOW_SINGLE_RECONNECTION_PATHS).
+    "expertop4grid>=0.3.5",
     "matplotlib>=3.8.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",

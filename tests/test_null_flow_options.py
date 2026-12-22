@@ -54,6 +54,14 @@ def test_release_without_the_option_gets_no_keyword():
     assert null_flow_kwargs(_GraphWithoutOption()) == {}
 
 
+def test_installed_expertop4grid_takes_the_option():
+    # The floor (expertop4grid >= 0.3.5) has it: only an older, stale install skips.
+    graphs = pytest.importorskip("alphaDeesp.core.graphsAndPaths")
+    if not null_flow_kwargs(graphs.OverFlowGraph):
+        pytest.skip("expertop4grid < 0.3.5 installed")
+    assert null_flow_kwargs(graphs.OverFlowGraph) == {"single_reconnection_paths": True}
+
+
 @patch("expert_op4grid_recommender.pypowsybl_backend.overflow_analysis.AlphaDeespAdapter")
 def test_pypowsybl_builder_forwards_the_setting(MockAdapter, setting):
     from expert_op4grid_recommender.pypowsybl_backend.overflow_analysis import (
