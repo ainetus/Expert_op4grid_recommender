@@ -18,10 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a time over lines in service, and the overflow graph is coloured
   accordingly. The setting is forwarded by both overflow-graph builders
   (pypowsybl and grid2op).
-  - **Which release.** The option is passed only when the installed
-    ExpertOp4Grid accepts it: older releases are called as before, and the
-    release with ExpertOp4Grid#82 turns it on by default anyway. `False`
-    restores the shortest paths whatever the open lines they cross.
+  - **Which release.** expertop4grid 0.3.5 (ExpertOp4Grid#82), now the floor,
+    has the option and turns it on by default anyway. An older, stale install
+    is called as before, without it. `False` restores the shortest paths
+    whatever the open lines they cross.
   - **What it changes.** On the Vendée case below, the corridor
     `MERLAP6 - CHEV5P6 - RECOUP6` (`CHEV5L61MERLA` + `CHEV5L61RECOU`) turns
     coral in the overflow graph, and `CHAV5L41HERBI` gets a red loop through
@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `MERLAP6 - RECOUP6 - CHEV5P6`, is no longer a candidate.
   - **What it does not change.** The red loops stay at 21 paths, and the
     null-flow step time is unchanged.
+
+### Changed
+
+- **Dependency floor `expertop4grid>=0.3.5`** (was `>=0.3.4`;
+  `requirements.txt` pins `0.3.5`): the release whose null-flow step takes
+  `single_reconnection_paths`, so `NULL_FLOW_SINGLE_RECONNECTION_PATHS`
+  always reaches it. A contract test checks that the installed release takes
+  the option; it is skipped only on an older, stale install.
 
 ### Fixed
 
