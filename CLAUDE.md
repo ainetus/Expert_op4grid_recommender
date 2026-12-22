@@ -547,8 +547,20 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.5` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.6` (see `CHANGELOG.md` for full history)
 
+> **v0.3.6 highlights** (disconnection scores with an empty window, #138): a
+> line near its limit in N-1 can set `max_redispatch` below `min_redispatch`.
+> The bell then scored every disconnection 0, and they kept their id order.
+> Each binding line now keeps its own bound (`binding_lines` in the params):
+> a disconnection located downstream, on the constrained path, of every point
+> where that line's red loop rejoins the path is not held to it. An empty
+> window grades instead of scoring 0. On a France 225/400 kV case (2025-01-14
+> 08:00, contingency `REALTL71TAVEL`), the proposed disconnections went from
+> `ISCLES` (115.3 % once simulated), `CRUA5`, `EDITH` to `RASSUL61RQROU`
+> (91.8 %), `RQROUL61SSEST`, `SSESTL61SSTUL`, `ROGNAL61RQROU`. See
+> `docs/release-notes/v0.3.6.md`.
+>
 > **v0.3.5 highlights** (reconnections that close a loop on their own, #135 +
 > #136): a reconnection whose red loop runs over a second open line is no
 > longer dropped when lines in service bypass that line. The reconnection check
