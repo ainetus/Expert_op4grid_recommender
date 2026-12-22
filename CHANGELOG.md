@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **The search for node splits no longer reads every red loop again for each
+  substation.** `identify_node_splitting_type` tells a substation upstream or
+  downstream of the constraint from one on a red loop. It gathered the nodes of
+  all the loops at each call, one path at a time through pandas. The loop table
+  lists every path between two hubs, and a meshed grid has many: 175,612 of
+  them for 49 nodes on the 380/400 kV grid of Europe (PyPSA-EUR), contingency
+  `way_178441344-400`. Scoring its 38 node splits took 56 of the 57 s of the
+  action discovery.
+  - **The loop nodes are gathered once per loop table** (`_red_loop_nodes`), and
+    only when a substation is off the constrained path.
+  - On the case above, the action discovery takes 2 s. Its 392 scores, their
+    order and the actions proposed are the same, and so are those of the 27
+    other contingencies compared on five grids (France, Europe, MATPOWER RTE).
+  - That case also needs the expertop4grid release that follows 0.3.6. Up to
+    0.3.6, `get_dispatch_edges_nodes` joins the same loops end to end, and the
+    overflow graph alone takes half an hour.
+
 ## [0.3.6] - 2026-12-22
 
 A release on top of `0.3.5` with no breaking API change: line disconnections no

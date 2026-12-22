@@ -1,6 +1,8 @@
 import pytest
 import numpy as np
 import networkx as nx
+import pandas as pd
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 # --- Import the actual class ---
@@ -122,6 +124,61 @@ def test_identify_node_splitting_type(action_discoverer):
     assert action_discoverer.identify_node_splitting_type(20, mock_graph) == "aval"
     assert action_discoverer.identify_node_splitting_type(30, mock_graph) == "loop"
     assert action_discoverer.identify_node_splitting_type(99, mock_graph) is None
+
+
+class _CountedPaths(list):
+    """Loop paths that count how many times one of them is read."""
+
+    reads = 0
+
+    def __iter__(self):
+        for path in super().__iter__():
+            self.reads += 1
+            yield path
+
+    def __getitem__(self, index):
+        self.reads += 1
+        return super().__getitem__(index)
+
+
+def _graph_with_loops(loops, amont=(), aval=()):
+    graph = MagicMock()
+    constrained_path = graph.get_constrained_path.return_value
+    constrained_path.n_amont.return_value = list(amont)
+    constrained_path.n_aval.return_value = list(aval)
+    graph.get_loops.return_value = loops
+    return graph
+
+
+def test_loop_paths_are_read_once_for_all_the_candidates(action_discoverer):
+    """The loop table lists every path between two hubs, 175,612 of them on a
+    meshed 400 kV grid: reading it again for each candidate took a minute."""
+    paths = _CountedPaths([30, 31 + i, 90] for i in range(50))
+    graph = _graph_with_loops(SimpleNamespace(Path=paths), amont=[10, 11], aval=[20, 21])
+
+    def types(nodes):
+        return [action_discoverer.identify_node_splitting_type(n, graph) for n in nodes]
+
+    assert types([10, 11, 20, 21]) == ["amont", "amont", "aval", "aval"]
+    assert paths.reads == 0  # on the constrained path, the loops do not matter
+
+    assert types([30, 31, 80, 90, 98, 99]) == ["loop"] * 4 + [None] * 2
+    assert paths.reads == len(paths)
+
+
+def test_loop_nodes_are_those_of_the_graph_given(action_discoverer):
+    """The nodes kept from one graph do not answer for another one."""
+    first = _graph_with_loops(pd.DataFrame({"Path": [[30, 31], [30, 32]]}))
+    second = _graph_with_loops(pd.DataFrame({"Path": [[40, 41]]}))
+    no_loop = _graph_with_loops(pd.DataFrame(columns=["Path"]))
+
+    def type_of_30_and_40(graph):
+        return [action_discoverer.identify_node_splitting_type(n, graph) for n in (30, 40)]
+
+    assert type_of_30_and_40(first) == ["loop", None]
+    assert type_of_30_and_40(second) == [None, "loop"]
+    assert type_of_30_and_40(no_loop) == [None, None]
+    assert type_of_30_and_40(first) == ["loop", None]
 
 
 # --- 4. Scoring Logic ---

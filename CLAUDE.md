@@ -228,6 +228,10 @@ expert_op4grid_recommender/
     (one entry per family). Disconnection/PST scoring share the memoised
     `_get_disconnection_bounds()` (frozen `DisconnectionBounds`). The three
     injection families share `InjectionDiscoveryBase`.
+  - **Red loops**: `g_distribution_graph.get_loops()` lists every path between
+    two hubs, over 100,000 on a meshed grid. Go through it once per run
+    (`_red_loop_nodes` for its nodes), never once per candidate, and iterate
+    over the `Path` column rather than index it row by row.
   - `discover_and_prioritize(n_action_max) -> (Dict[action_id, action], action_scores)` — returns a **tuple** (despite an older `-> Dict` hint)
   - Action types discovered:
     1. `verify_relevant_reconnections` — line reconnections

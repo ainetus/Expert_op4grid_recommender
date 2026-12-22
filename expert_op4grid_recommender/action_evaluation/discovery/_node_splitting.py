@@ -7,7 +7,7 @@
 """Node splitting (bus split) discovery and scoring mixin."""
 import numpy as np
 import networkx as nx
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from alphaDeesp.core.alphadeesp import AlphaDeesp_warmStart
 from expert_op4grid_recommender.utils.helpers import sort_actions_by_score
@@ -161,20 +161,30 @@ class NodeSplittingMixin:
             str: Node type ('amont', 'aval', 'loop', or None).
         """
         constrained_path = g_distribution_graph.get_constrained_path()
-        red_loops = g_distribution_graph.get_loops()
-        red_loops_nodes = set(
-            [x for loop in range(len(red_loops.Path)) for x in red_loops.Path[loop]]
-        )
 
         node_type = None
         if node in constrained_path.n_amont():
             node_type = "amont"  # Upstream
         elif node in constrained_path.n_aval():
             node_type = "aval"  # Downstream
-        elif node in red_loops_nodes:
+        elif node in self._red_loop_nodes(g_distribution_graph):
             node_type = "loop"  # Part of a topological loop
 
         return node_type
+
+    def _red_loop_nodes(self, g_distribution_graph) -> Set[int]:
+        """Nodes on the red dispatch loops, gathered once per loop table.
+
+        The table lists every path between two hubs, up to 175,612 of them for
+        49 nodes on a meshed 400 kV grid: far too many to go through again for
+        each candidate.
+        """
+        red_loops = g_distribution_graph.get_loops()
+        cached = getattr(self, "_cached_red_loop_nodes", None)
+        if cached is None or cached[0] is not red_loops:
+            nodes = {node for path in red_loops.Path for node in path}
+            cached = self._cached_red_loop_nodes = (red_loops, nodes)
+        return cached[1]
 
     def compute_node_splitting_action_bus_score(
         self,
