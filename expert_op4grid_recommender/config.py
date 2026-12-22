@@ -108,6 +108,14 @@ class Settings(BaseSettings):
     # across all environments.
     USE_DC_FOR_OVERFLOW_GRAPH: bool = False
     DO_CONSOLIDATE_GRAPH: bool = False
+    # Null-flow step of the overflow graph (ExpertOp4Grid's
+    # single_reconnection_paths): the shortest path that brings an open line
+    # into a red loop may cross a second open line where lines in service
+    # close the same loop one hop further. Such a path is re-routed through
+    # one open line at a time, so each reconnectable line drawn on a red loop
+    # closes it on its own. Ignored by an ExpertOp4Grid without the option;
+    # False keeps the shortest paths whatever the open lines they cross.
+    NULL_FLOW_SINGLE_RECONNECTION_PATHS: bool = True
     DO_RECO_MAINTENANCE: bool = False
     CHECK_WITH_ACTION_DESCRIPTION: bool = True
     DRAW_ONLY_SIGNIFICANT_EDGES: bool = True
