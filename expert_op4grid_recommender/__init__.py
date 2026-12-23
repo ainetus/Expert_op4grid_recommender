@@ -15,7 +15,7 @@ corrective measures to alleviate line overloads.
 
 import logging
 
-__version__ = "0.3.6"
+__version__ = "0.3.6.post1"
 
 _logger = logging.getLogger(__name__)
 

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6.post1] - 2026-12-23
+
+A performance release on top of `0.3.6`, with no API change: the same graphs,
+the same scores and the same proposed actions, sooner. The overflow graph takes
+33 to 55 % less time (2.5 s down to 1.2 s on a 7,853-branch grid), and the
+action discovery no longer stalls on grids with many red loops. Works with
+expertop4grid 0.3.5 and later (floor unchanged); 0.3.6.post1 brings its own
+share. See `docs/release-notes/v0.3.6.post1.md`.
+
 ### Changed
 
 - **The state after the cut of the overloads is solved once per graph**

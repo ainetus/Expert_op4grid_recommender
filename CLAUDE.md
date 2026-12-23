@@ -557,8 +557,16 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.6` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.6.post1` (see `CHANGELOG.md` for full history)
 
+> **v0.3.6.post1 highlights** (speed, same results): the overflow graph takes
+> 33 to 55 % less time. The state after the cut of the overloads is solved once,
+> by the check, and handed to the graph (`SolvedCut`); only the drawn part of the
+> graph is styled; the voltage levels are read from the network in memory, not
+> from its file. Scoring the node splits no longer reads every red loop again for
+> each substation (57 s down to 2 s on one 380/400 kV contingency, with
+> expertop4grid 0.3.6.post1). See `docs/release-notes/v0.3.6.post1.md`.
+>
 > **v0.3.6 highlights** (disconnection scores with an empty window, #138): a
 > line near its limit in N-1 can set `max_redispatch` below `min_redispatch`.
 > The bell then scored every disconnection 0, and they kept their id order.
