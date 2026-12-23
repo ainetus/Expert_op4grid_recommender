@@ -34,6 +34,7 @@ from expert_op4grid_recommender.graph_analysis.antenna_graph import (
     _inhibit_swapped_flows,
 )
 from expert_op4grid_recommender.graph_analysis.structural_antennas import (
+    _components_without,
     detect_structural_antennas,
     tag_structural_antennas,
 )
@@ -449,6 +450,16 @@ def test_real_pypowsybl_ieee14_downstream_evacuation_antenna():
     assert evac.export_mw == pytest.approx(b8_output, abs=0.1)
     assert evac.dispatchable_gens == ["B8-G"]
     assert evac.is_insensitive
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_components_without_nodes_are_networkx_components(seed):
+    g = nx.gnm_random_graph(60, 55, seed=seed)  # sparse: lone nodes, small and large parts
+    removed = set(range(seed, 60, 7))
+    components = list(_components_without({node: set(g[node]) for node in g}, removed))
+    expected = nx.connected_components(g.subgraph(set(g) - removed))
+    assert sorted(map(sorted, components)) == sorted(map(sorted, expected))
+    assert len(components) > 1
 
 
 def test_detection_leaves_graphs_untouched():

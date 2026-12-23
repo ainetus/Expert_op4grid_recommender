@@ -41,9 +41,8 @@ See ``docs/recommender/evacuation_antennas.md``.
 """
 import logging
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
 
-import networkx as nx
 import numpy as np
 
 from expert_op4grid_recommender import config
@@ -151,6 +150,22 @@ def _edge_report(data: Dict[str, Any]) -> float:
     return 0.0
 
 
+def _components_without(neighbours: Dict[Any, Set[Any]], removed: Set[Any]) -> Iterator[Set[Any]]:
+    """The connected components left once the ``removed`` nodes are taken out."""
+    seen = set(removed)
+    for start in neighbours:
+        if start in seen:
+            continue
+        component, to_visit = {start}, [start]
+        seen.add(start)
+        while to_visit:
+            found = neighbours[to_visit.pop()] - seen
+            seen |= found
+            component |= found
+            to_visit.extend(found)
+        yield component
+
+
 def detect_structural_antennas(
     g_overflow: Any,
     g_distribution_graph: Any,
@@ -254,11 +269,11 @@ def detect_structural_antennas(
             edges.append((u, v, name, report))
     ref_report = max(cut_reports, default=0.0)
 
-    connectivity = nx.Graph()
-    connectivity.add_nodes_from(g.nodes)
+    neighbours: Dict[Any, Set[Any]] = {node: set() for node in g.nodes}
     incident: Dict[Any, List[int]] = {}
     for k, (u, v, _, _) in enumerate(edges):
-        connectivity.add_edge(u, v)
+        neighbours[u].add(v)
+        neighbours[v].add(u)
         incident.setdefault(u, []).append(k)
         incident.setdefault(v, []).append(k)
 
@@ -362,20 +377,18 @@ def detect_structural_antennas(
             attachment_sub_names=[sub_name_of(a) for a in attachments],
         )
 
-    n_nodes = connectivity.number_of_nodes()
     antennas = []
     for side in sides:
         removed = side_nodes[side]
         excluded = side_nodes[AVAL if side == AMONT else AMONT] | cut_nodes
-        remaining = connectivity.subgraph(n for n in connectivity if n not in removed)
-        for component in nx.connected_components(remaining):
+        for component in _components_without(neighbours, removed):
             if not component.isdisjoint(excluded):
                 continue  # the rest of the grid
-            attachments = {nb for node in component for nb in connectivity[node]
+            attachments = {nb for node in component for nb in neighbours[node]
                            if nb in removed}
             if not attachments:
                 continue  # already islanded
-            if len(component) > max_fraction * n_nodes:
+            if len(component) > max_fraction * len(neighbours):
                 logger.debug("Component of %d nodes hanging off %s exceeds the "
                              "antenna size cap", len(component), attachments)
                 continue

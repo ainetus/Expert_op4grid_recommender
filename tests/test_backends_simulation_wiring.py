@@ -44,10 +44,12 @@ def test_pypowsybl_simulate_contingency_passes_keep_variant():
 
 
 def test_pypowsybl_check_simu_overloads_passes_fast_mode_only():
+    # With a line back from maintenance; without one, see test_solved_cut.py.
     b = make_backend(Backend.PYPOWSYBL, fast_mode=False)
     with patch("expert_op4grid_recommender.utils.simulation.check_simu_overloads") as m:
         m.return_value = (True, False)
-        b.check_simu_overloads("obs", "obs_d", "asp", 0, ["L0"], [0], [])
+        assert b.check_simu_overloads("obs", "obs_d", "asp", 0, ["L0"], [0], ["L1"]) == (True, False)
+    assert m.call_args.args == ("obs", "obs_d", "asp", 0, ["L0"], [0], ["L1"])
     assert m.call_args.kwargs["simulate_kwargs"] == {"fast_mode": False}
 
 

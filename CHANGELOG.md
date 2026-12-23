@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The state after the cut of the overloads is solved once per graph**
+  (pypowsybl backend). Step 2 checks that this cut converges and loses no load,
+  then builds the overflow graph of the same cut. Each solved it: a variant, a
+  load flow and, for the check, a whole observation. The check now keeps what
+  it solved (`SolvedCut`, `OverflowSimulator.solve_cut`) and the graph reads
+  it.
+  - Any other state is solved as before: extra lines to cut, a DC graph on an
+    AC observation (`USE_DC_FOR_OVERFLOW_GRAPH` alone), the DC fallback, lines
+    back from maintenance.
+  - The check therefore looks at the very state the graph shows. A line that
+    the N-1 observation has connected at one end only is open at both.
+  - A graph forced on a cut that does not converge shows no flow after the cut,
+    as before, without a second attempt at the load flow.
+- **Only what is drawn gets a style.** With `DRAW_ONLY_SIGNIFICANT_EDGES`, a
+  gray edge is not drawn: 99 % of the lines on a large grid. All of them were
+  given colours, shapes and labels first, which took longer than the drawing.
+- **The voltage levels come from the network in memory** (pypowsybl backend).
+  `make_overflow_graph_visualization` parsed the network file twice, for the
+  nominal voltages and for the names, in the first graph of each process: 1.9 s
+  on a 7,853-branch grid. With grid2op it still reads the file.
+- **The antennas are searched on plain adjacency sets**, not on filtered
+  networkx views, and `get_line_p1_array` / `get_line_currents_array` read the
+  columns they return instead of the whole tables.
+
 ### Fixed
 
 - **The search for node splits no longer reads every red loop again for each
@@ -24,9 +50,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - On the case above, the action discovery takes 2 s. Its 392 scores, their
     order and the actions proposed are the same, and so are those of the 27
     other contingencies compared on five grids (France, Europe, MATPOWER RTE).
-  - That case also needs the expertop4grid release that follows 0.3.6. Up to
-    0.3.6, `get_dispatch_edges_nodes` joins the same loops end to end, and the
-    overflow graph alone takes half an hour.
+  - That case also needs expertop4grid 0.3.6.post1. Up to 0.3.6,
+    `get_dispatch_edges_nodes` joins the same loops end to end, and the overflow
+    graph alone takes half an hour.
 
 ## [0.3.6] - 2026-12-22
 

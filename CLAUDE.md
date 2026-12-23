@@ -253,6 +253,12 @@ expert_op4grid_recommender/
 
 - **`identify_overload_lines_to_keep_overflow_graph_connected(obs, overload_ids, ...) -> (ids_kept, islanded_subs)`**
 
+- **`make_overflow_graph_visualization(env, overflow_sim, g_overflow, ...) -> svg`**
+  - Styles only the part of the graph that is drawn (`_drawn_part_only`): with
+    `DRAW_ONLY_SIGNIFICANT_EDGES`, a gray edge that is not drawn gets no style.
+  - Reads the voltage levels from the network `env` has in memory (pypowsybl
+    backend); `get_zone_voltage_levels(config.ENV_PATH)` is for grid2op only.
+
 ### Environment Setup
 - **`setup_environment_configs(analysis_date) -> (env, obs, path, name, layout, actions, non_reco_lines, care_lines)`**
 - **`get_env_first_obs(folder, name, use_eval, date, is_DC) -> (env, obs, path)`**
@@ -868,6 +874,12 @@ combined = action1 + action2
    AC base flows. Never compare DC post-cut flows to the AC observation
    directly — the AC/DC gap (losses, slack distribution) would land on every
    branch (`docs/architecture/simulation-pipeline.md` § 3.8).
+
+   The state after the cut of the overloads is solved once per graph:
+   `PypowsyblBackend.check_simu_overloads` keeps it (`SolvedCut`) and
+   `build_overflow_graph` hands it over. Whatever changes that state must be
+   compared in `OverflowSimulator.solve_cut`, or the graph would show another
+   one (§ 3.9).
 
 5. **alphaDeesp dependency**: `expertop4grid >= 0.2.8` is required for `AlphaDeesp_warmStart`.
 

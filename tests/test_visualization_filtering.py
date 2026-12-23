@@ -347,5 +347,146 @@ def test_visualization_retries_without_labels_when_plot_fails():
     assert svg == "svg-data"
 
 
+def _drawing_case(with_hidden_edges=True):
+    """An overflow graph with everything the drawing styles, and the arguments that style it.
+
+    ``A -> B`` is the overload and ``B -> C`` the constrained path; ``A -> D -> B`` and
+    ``A -> E -> B`` are red loops, ``E`` having a gray line too; ``C -> K`` belongs to an
+    evacuation antenna; ``F`` to ``H`` are far from all that; ``LONE`` has no line.
+    """
+    import networkx as nx
+    from types import SimpleNamespace
+    from alphaDeesp.core.graphsAndPaths import OverFlowGraph
+
+    edges = [
+        ("A", "B", "OVERLOAD", "black", {"constrained": True}),
+        ("B", "C", "PATH", "blue", {}),
+        ("A", "D", "LOOP_D1", "coral", {}), ("D", "B", "LOOP_D2", "coral", {}),
+        ("A", "E", "LOOP_E1", "coral", {}), ("E", "B", "LOOP_E2", "coral", {}),
+        ("C", "K", "ANTENNA", "gray", {"in_evacuation_antenna": True}),
+    ]
+    if with_hidden_edges:
+        edges += [
+            ("E", "F", "HIDDEN_E", "gray", {}),
+            ("D", "A", "LOOP_D1", "gray", {}),  # the other direction of a line that shows
+            ("F", "G", "FAR", "gray", {}), ("G", "H", "FAR_SWAPPED", "gray", {}),
+        ]
+    g = nx.MultiDiGraph()
+    g.add_nodes_from([(node, {"value": 1}) for node in ("LONE", "H", "G", "F", "E", "D", "C", "B", "A", "K")])
+    for u, v, name, color, attrs in edges:
+        g.add_edge(u, v, name=name, color=color, label="12", capacity=12.0, **attrs)
+    g_overflow = OverFlowGraph.__new__(OverFlowGraph)
+    g_overflow.g = g
+
+    lines = np.array(list(dict.fromkeys(name for _, _, name, _, _ in edges)))
+    rho = np.where(np.isin(lines, ["OVERLOAD", "PATH", "LOOP_D1", "FAR"]), 0.95, 0.4)
+    substations = ["LONE", *"ABCDEFGHK", "NOT_IN_THE_GRAPH"]
+    obs = SimpleNamespace(rho=rho, name_sub=substations, sub_topology=lambda i: [1, 2] if i == 3 else [1, -1],
+                          _network_manager=SimpleNamespace(_default_dc=False))
+    arguments = dict(
+        env=SimpleNamespace(name_line=lines), g_overflow=g_overflow, hubs=["A", "B"], obs_simu=obs,
+        overflow_sim=SimpleNamespace(obs_linecut=SimpleNamespace(rho=rho), ltc=[0]),
+        lines_swapped=["LOOP_E1", "FAR_SWAPPED"], lines_we_care_about=None,
+        monitoring_factor_thermal_limits=1.0,
+        lines_constrained_path=["OVERLOAD", "PATH"], nodes_constrained_path=["A", "B", "C"],
+        lines_red_loops=["LOOP_D1", "LOOP_D2"], nodes_red_loops=["A", "B", "D"])
+    return g_overflow, arguments
+
+
+def _voltage_levels_of_the_case():
+    """In place of the network file: every node at 225 kV, but B at 400 kV, with readable names."""
+    nodes = ["LONE", *"ABCDEFGHK"]
+    module = "expert_op4grid_recommender.graph_analysis.visualization."
+    return (patch(module + "get_zone_voltage_levels", return_value={n: 400 if n == "B" else 225 for n in nodes}),
+            patch(module + "get_zone_voltage_level_names", return_value={n: f"Poste {n}" for n in nodes}))
+
+
+def _elements(g):
+    return list(g.nodes(data=True)), list(g.edges(keys=True, data=True))
+
+
+@pytest.mark.parametrize("with_hidden_edges", [True, False])
+def test_styling_only_what_is_drawn_draws_the_same_graph(with_hidden_edges):
+    """The drawn elements get the very attributes, in the same order, that styling
+    the whole graph gives them."""
+    from alphaDeesp.core.graphs.overflow_renderer import OverflowGraphRenderer
+    from expert_op4grid_recommender.graph_analysis import visualization
+
+    voltages, names = _voltage_levels_of_the_case()
+    whole, arguments = _drawing_case(with_hidden_edges)
+    reduced, arguments_reduced = _drawing_case(with_hidden_edges)
+    given = reduced.g
+    with voltages, names:
+        labelled = visualization._style_overflow_graph(**arguments)
+        with visualization._drawn_part_only(reduced):
+            labelled_reduced = visualization._style_overflow_graph(**arguments_reduced)
+
+    drawn = OverflowGraphRenderer.prepare_for_plot(whole.g, without_gray_edges=True)
+    assert _elements(OverflowGraphRenderer.prepare_for_plot(reduced.g, without_gray_edges=True)) == _elements(drawn)
+    # ... with something to compare: shapes, colours, labels, flags
+    # (D stays an oval for its loaded line, E for its gray one, which does not show)
+    assert {n: drawn.nodes[n]["shape"] for n in "ABCDEK"} == {
+        "A": "diamond", "B": "diamond", "C": "oval", "D": "oval",
+        "E": "oval" if with_hidden_edges else "point", "K": "oval"}
+    assert (drawn.nodes["B"]["color"], drawn.nodes["C"]["peripheries"], drawn.nodes["D"]["label"]) == (
+        "red", 2, "Poste D")
+    assert drawn.edges["A", "B", 0]["color"] == '"black:yellow:black"'
+    assert drawn.edges["A", "E", 0]["style"] == "tapered" and drawn.edges["B", "C", 0]["on_constrained_path"]
+
+    # The graph handed back is the one given, whole, with nothing written on what is far from the drawing
+    assert reduced.g is given and list(given) == list(whole.g)
+    if with_hidden_edges:
+        assert given.nodes["G"] == {"value": 1} and "shape" in whole.g.nodes["G"]
+        assert "style" not in given.edges["G", "H", 0] and whole.g.edges["G", "H", 0]["style"] == "tapered"
+        assert set(labelled_reduced) < set(labelled)
+    else:
+        assert _elements(given) == _elements(whole.g) and drawn.nodes["LONE"]["shape"] == "oval"
+
+
+def test_whole_graph_handed_back_when_the_styling_fails():
+    from expert_op4grid_recommender.graph_analysis import visualization
+
+    g_overflow, _ = _drawing_case()
+    given = g_overflow.g
+    with pytest.raises(RuntimeError), visualization._drawn_part_only(g_overflow):
+        assert set(g_overflow.g) == set("ABCDEFK")
+        raise RuntimeError("no style")
+    assert g_overflow.g is given
+
+
+@pytest.mark.parametrize("in_memory", [True, False])
+def test_voltage_levels_come_from_the_network_in_memory(in_memory, tmp_path):
+    """With the pypowsybl backend the network file, seconds to parse on a national
+    grid, is not read again; without a network in memory (grid2op) it still is."""
+    pypowsybl = pytest.importorskip("pypowsybl")
+    from types import SimpleNamespace
+    from expert_op4grid_recommender import config
+    from expert_op4grid_recommender.graph_analysis import visualization
+    from expert_op4grid_recommender.pypowsybl_backend import NetworkManager
+
+    network = pypowsybl.network.create_ieee14()
+    network.update_voltage_levels(id="VL4", nominal_v=400.0)
+    network.save(str(tmp_path / "grid.xiidm"))
+    g_overflow, arguments = _drawing_case()
+    voltage_level_of = dict(zip("ABCDEFGHK", ["VL4", *(f"VL{i}" for i in (1, 2, 3, 5, 6, 9, 10, 11))]))
+    voltage_level_of["LONE"] = "VL12"
+    import networkx as nx
+    g_overflow.g = nx.relabel_nodes(g_overflow.g, voltage_level_of)
+    arguments["obs_simu"].name_sub = [voltage_level_of.get(n, n) for n in arguments["obs_simu"].name_sub]
+    if in_memory:
+        arguments["env"] = SimpleNamespace(name_line=arguments["env"].name_line,
+                                           network_manager=NetworkManager(network=network))
+
+    with patch.object(config, "ENV_PATH", tmp_path), \
+         patch.object(visualization.pp.network, "load", wraps=pypowsybl.network.load) as load:
+        visualization._style_overflow_graph(**arguments)
+
+    assert load.called == (not in_memory)
+    assert (g_overflow.g.nodes["VL4"]["color"], g_overflow.g.nodes["VL1"]["color"]) == ("red", "grey")
+    names = network.get_voltage_levels()["name"]
+    for node, data in g_overflow.g.nodes(data=True):
+        assert data.get("label", "") == names[node]
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

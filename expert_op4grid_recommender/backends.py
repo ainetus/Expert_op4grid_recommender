@@ -230,6 +230,8 @@ class PypowsyblBackend(SimulationBackend):
     is_pypowsybl = True
     branch_candidates_from_baseline = True
     use_shared_baseline_for_topological = True
+    #: The cut the last overload check solved, until the overflow graph takes it.
+    _solved_cut = None
 
     def setup_environment(self, analysis_date):
         from expert_op4grid_recommender.environment_pypowsybl import (
@@ -278,10 +280,28 @@ class PypowsyblBackend(SimulationBackend):
     def check_simu_overloads(self, obs, obs_defaut, action_space, timestep,
                              lines_defaut, lines_overloaded_ids,
                              maintenance_to_reco_at_t):
-        from expert_op4grid_recommender.utils.simulation import check_simu_overloads
-        return check_simu_overloads(obs, obs_defaut, action_space, timestep,
-                                    lines_defaut, lines_overloaded_ids,
-                                    maintenance_to_reco_at_t, simulate_kwargs=self._sk)
+        from expert_op4grid_recommender.pypowsybl_backend.overflow_analysis import OverflowSimulator
+        from expert_op4grid_recommender.utils import simulation
+
+        self._solved_cut = None
+        if maintenance_to_reco_at_t:  # lines the overflow graph leaves open: not its state
+            return simulation.check_simu_overloads(
+                obs, obs_defaut, action_space, timestep, lines_defaut, lines_overloaded_ids,
+                maintenance_to_reco_at_t, simulate_kwargs=self._sk)
+
+        # The state checked is the one the overflow graph shows next: solve it as
+        # the graph does, and keep it for build_overflow_graph.
+        lines = [obs.name_line[i] for i in lines_overloaded_ids if i < len(obs.name_line)]
+        nm = obs_defaut._network_manager
+        try:
+            cut = OverflowSimulator(nm, obs_defaut, use_dc=nm._default_dc,
+                                    fast_mode=self.fast_mode).solve_cut(lines)
+        except Exception as exc:
+            return simulation.overload_cut_outcome(lines, exc, obs_defaut.load_p.sum(), 0.0)
+        self._solved_cut = cut
+        return simulation.overload_cut_outcome(
+            lines, None if cut.converged else "the load flow did not converge",
+            obs_defaut.load_p.sum(), cut.load_mw)
 
     def create_default_action(self, action_space, defauts):
         from expert_op4grid_recommender.utils.simulation import create_default_action
@@ -324,12 +344,14 @@ class PypowsyblBackend(SimulationBackend):
         from expert_op4grid_recommender.pypowsybl_backend.overflow_analysis import (
             build_overflow_graph_pypowsybl,
         )
+        solved_cut, self._solved_cut = self._solved_cut, None
         return build_overflow_graph_pypowsybl(
             env, obs_simu_defaut, lines_overloaded_ids_kept,
             non_connected_reconnectable_lines, lines_non_reconnectable,
             timestep, do_consolidate_graph=do_consolidate_graph, use_dc=use_dc,
             param_options={"fast_mode": self.fast_mode},
             extra_lines_to_cut_ids=extra_lines_to_cut_ids,
+            solved_cut=solved_cut,
         )
 
 
