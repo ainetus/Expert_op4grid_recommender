@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+## [0.3.6.post1] - 2026-12-23
+
+A performance release on top of `0.3.6`, with no API change: the same graphs,
+the same scores and the same proposed actions, sooner. The overflow graph takes
+33 to 55 % less time (2.5 s down to 1.2 s on a 7,853-branch grid), and the
+action discovery no longer stalls on grids with many red loops. Works with
+expertop4grid 0.3.5 and later (floor unchanged); 0.3.6.post1 brings its own
+share. See `docs/release-notes/v0.3.6.post1.md`.
+
+### Changed
+
+- **The state after the cut of the overloads is solved once per graph**
+  (pypowsybl backend). Step 2 checks that this cut converges and loses no load,
+  then builds the overflow graph of the same cut. Each solved it: a variant, a
+  load flow and, for the check, a whole observation. The check now keeps what
+  it solved (`SolvedCut`, `OverflowSimulator.solve_cut`) and the graph reads
+  it.
+  - Any other state is solved as before: extra lines to cut, a DC graph on an
+    AC observation (`USE_DC_FOR_OVERFLOW_GRAPH` alone), the DC fallback, lines
+    back from maintenance.
+  - The check therefore looks at the very state the graph shows. A line that
+    the N-1 observation has connected at one end only is open at both.
+  - A graph forced on a cut that does not converge shows no flow after the cut,
+    as before, without a second attempt at the load flow.
+- **Only what is drawn gets a style.** With `DRAW_ONLY_SIGNIFICANT_EDGES`, a
+  gray edge is not drawn: 99 % of the lines on a large grid. All of them were
+  given colours, shapes and labels first, which took longer than the drawing.
+- **The voltage levels come from the network in memory** (pypowsybl backend).
+  `make_overflow_graph_visualization` parsed the network file twice, for the
+  nominal voltages and for the names, in the first graph of each process: 1.9 s
+  on a 7,853-branch grid. With grid2op it still reads the file.
+- **The antennas are searched on plain adjacency sets**, not on filtered
+  networkx views, and `get_line_p1_array` / `get_line_currents_array` read the
+  columns they return instead of the whole tables.
+
+### Fixed
+
+- **The search for node splits no longer reads every red loop again for each
+  substation.** `identify_node_splitting_type` tells a substation upstream or
+  downstream of the constraint from one on a red loop. It gathered the nodes of
+  all the loops at each call, one path at a time through pandas. The loop table
+  lists every path between two hubs, and a meshed grid has many: 175,612 of
+  them for 49 nodes on the 380/400 kV grid of Europe (PyPSA-EUR), contingency
+  `way_178441344-400`. Scoring its 38 node splits took 56 of the 57 s of the
+  action discovery.
+  - **The loop nodes are gathered once per loop table** (`_red_loop_nodes`), and
+    only when a substation is off the constrained path.
+  - On the case above, the action discovery takes 2 s. Its 392 scores, their
+    order and the actions proposed are the same, and so are those of the 27
+    other contingencies compared on five grids (France, Europe, MATPOWER RTE).
+  - That case also needs expertop4grid 0.3.6.post1. Up to 0.3.6,
+    `get_dispatch_edges_nodes` joins the same loops end to end, and the overflow
+    graph alone takes half an hour.
+
 ## [0.3.6] - 2026-12-22
 
 A release on top of `0.3.5` with no breaking API change: line disconnections no

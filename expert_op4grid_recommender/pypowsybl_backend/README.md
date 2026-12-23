@@ -132,7 +132,8 @@ Representative methods:
 |--------|---------|
 | `run_load_flow(dc=None, fast=False)` | AC (with fallback) or DC solve |
 | `get_line_flows(columns=...)` | `DataFrame` of active/current/MVA flows |
-| `get_line_p1_array()` / `get_line_currents_array()` | vectorized flow arrays |
+| `get_line_p1_array()` / `get_line_currents_array()` | vectorized flow arrays, reading only the columns they return |
+| `get_voltage_levels()` | name and nominal voltage of each voltage level (cached) |
 | `get_thermal_limits()` / `get_thermal_limits_arrays()` | limits from the network |
 | `disconnect_line(line_id)` / `reconnect_line(...)` | single-line toggles |
 | `disconnect_lines_batch(line_ids)` | batched topology update |
@@ -238,8 +239,12 @@ pypowsybl backend. Three levels of API:
 
 - **`OverflowSimulator`** — core flow-sensitivity engine.
   - `compute_ptdf_for_line(line_id)` — per-line PTDF after disconnect.
-  - `compute_flow_changes_after_disconnection(line_id)` — full Δflow
-    vector using variant branching.
+  - `solve_cut(lines) -> SolvedCut` — opens the lines in the observation's
+    state and solves it, on a variant dropped before returning. The overload
+    check of step 2 hands its `SolvedCut` to the overflow graph, so that this
+    state is solved once (`docs/architecture/simulation-pipeline.md` § 3.9).
+  - `compute_flow_changes_after_disconnection(lines)` — full Δflow table
+    after that cut.
   - `compute_flow_changes_and_rho(...)` — Δflow + new `rho` values,
     used by the discoverer to rank disconnections.
   - `get_dataframe()` — tabular summary consumed by the graph builder.

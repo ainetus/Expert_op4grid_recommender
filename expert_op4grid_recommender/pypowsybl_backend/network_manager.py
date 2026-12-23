@@ -136,13 +136,11 @@ class NetworkManager:
         self._lines_set = set(self._cached_lines_df.index)
         self._trafos_set = set(self._cached_trafos_df.index)
 
-        # Pre-compute line_id to index mapping for fast batch operations
-        self._line_id_to_arr_idx = {lid: i for i, lid in enumerate(self._line_ids)}
-
         # Substations (voltage levels in pypowsybl terminology)
         vl_df = self.network.get_voltage_levels()
         self._substation_ids = list(vl_df.index)
         self._n_sub = len(self._substation_ids)
+        self._cached_voltage_levels_df = vl_df.reindex(columns=['name', 'nominal_v'])
 
         # OPTIMIZATION: Pre-compute name -> index mappings for O(1) lookups
         self._sub_name_to_idx = {name: idx for idx, name in enumerate(self._substation_ids)}
@@ -365,6 +363,10 @@ class NetworkManager:
         """Number of substations."""
         return self._n_sub
     
+    def get_voltage_levels(self) -> pd.DataFrame:
+        """Name and nominal voltage (kV) of each voltage level, by id (cached: read only)."""
+        return self._cached_voltage_levels_df
+
     def get_line_or_subid(self) -> np.ndarray:
         """Get origin substation index for each line (cached)."""
         return self._cached_line_or_subid.copy()
@@ -722,6 +724,19 @@ class NetworkManager:
                 connected2=[False] * len(trafos_to_disconnect)
             )
 
+    def _read_branches(self, *columns: str) -> np.ndarray:
+        """Values of ``columns`` in the working variant: one row per line or
+        transformer in ``name_line`` order, NaN when there is none.
+
+        Only those columns are read. The whole tables take ten times longer on a
+        large grid.
+        """
+        columns = list(columns)
+        return pd.concat([
+            self.network.get_lines(attributes=columns),
+            self.network.get_2_windings_transformers(attributes=columns),
+        ]).reindex(self.name_line).to_numpy(dtype=float)
+
     def get_line_p1_array(self, nan_as_zero: bool = True) -> np.ndarray:
         """
         Get active power at terminal 1 for all lines as a numpy array.
@@ -733,28 +748,8 @@ class NetworkManager:
         Returns:
             Array of p1 values in the same order as _line_ids
         """
-        lines_df = self.network.get_lines()[['p1']]
-        trafos_df = self.network.get_2_windings_transformers()[['p1']]
-
-        # Build result array
-        n_lines = len(self._line_ids)
-        missing = 0.0 if nan_as_zero else np.nan
-        result = np.full(n_lines, missing)
-
-        # Extract p1 as dicts
-        lines_p1 = lines_df['p1'].to_dict()
-        trafos_p1 = trafos_df['p1'].to_dict()
-
-        # Fill array using cached index mapping
-        for line_id, idx in self._line_id_to_arr_idx.items():
-            if line_id in lines_p1:
-                p1 = lines_p1[line_id]
-                result[idx] = p1 if not np.isnan(p1) else missing
-            elif line_id in trafos_p1:
-                p1 = trafos_p1[line_id]
-                result[idx] = p1 if not np.isnan(p1) else missing
-
-        return result
+        p1 = self._read_branches('p1')[:, 0]
+        return np.where(np.isnan(p1), 0.0, p1) if nan_as_zero else p1
 
     def get_line_currents_array(self) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -763,34 +758,9 @@ class NetworkManager:
         Returns:
             Tuple of (i1_array, i2_array)
         """
-        lines_df = self.network.get_lines()[['i1', 'i2']]
-        trafos_df = self.network.get_2_windings_transformers()[['i1', 'i2']]
-
-        # Build result arrays
-        n_lines = len(self._line_ids)
-        i1_arr = np.zeros(n_lines)
-        i2_arr = np.zeros(n_lines)
-
-        # Extract as dicts
-        lines_i1 = lines_df['i1'].to_dict()
-        lines_i2 = lines_df['i2'].to_dict()
-        trafos_i1 = trafos_df['i1'].to_dict()
-        trafos_i2 = trafos_df['i2'].to_dict()
-
-        # Fill arrays using cached index mapping
-        for line_id, idx in self._line_id_to_arr_idx.items():
-            if line_id in lines_i1:
-                i1 = lines_i1[line_id]
-                i2 = lines_i2[line_id]
-                i1_arr[idx] = i1 if not np.isnan(i1) else 0.0
-                i2_arr[idx] = i2 if not np.isnan(i2) else 0.0
-            elif line_id in trafos_i1:
-                i1 = trafos_i1[line_id]
-                i2 = trafos_i2[line_id]
-                i1_arr[idx] = i1 if not np.isnan(i1) else 0.0
-                i2_arr[idx] = i2 if not np.isnan(i2) else 0.0
-
-        return i1_arr, i2_arr
+        currents = self._read_branches('i1', 'i2')
+        currents = np.where(np.isnan(currents), 0.0, currents)
+        return currents[:, 0], currents[:, 1]
 
     def _check_line_side_switches(self, line_id: str, voltage_level_id: str) -> Optional[Tuple[bool, bool]]:
         """

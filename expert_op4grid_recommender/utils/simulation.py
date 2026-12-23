@@ -390,17 +390,26 @@ def check_simu_overloads(obs: Any, obs_defaut: Any, action_space: Callable, time
         time_step=timestep, **simulate_kwargs
     )
 
-    # Check for simulation failure
-    if info["exception"]:
-        print(f"ERROR: Simulation failed when disconnecting all specified overloads ({[obs.name_line[i] for i in valid_overload_ids]}): {info['exception']}")
+    failure = info["exception"]
+    return overload_cut_outcome([obs.name_line[i] for i in valid_overload_ids], failure,
+                                load_before_mw=obs_defaut.load_p.sum(),
+                                load_after_mw=0.0 if failure else obs_simu.load_p.sum())
+
+
+def overload_cut_outcome(lines: List[str], failure: Any, load_before_mw: float,
+                         load_after_mw: float) -> Tuple[bool, bool]:
+    """``(has_converged, has_lost_load)`` once all the overloaded ``lines`` are cut,
+    with a message when either is bad. ``failure``: why there is no solved state,
+    falsy when there is one.
+    """
+    if failure:
+        print(f"ERROR: Simulation failed when disconnecting all specified overloads ({lines}): {failure}")
         return False, False  # Cannot determine load loss if simulation failed
 
-    # Check for load shedding by comparing total load before and after
     # Add a small tolerance (e.g., 1 MW) to avoid floating point issues
-    if obs_simu.load_p.sum() + 1.0 < obs_defaut.load_p.sum():
+    if load_after_mw + 1.0 < load_before_mw:
         print(f"WARNING: Load shedding occurred when simulating disconnection of all specified overloads. "
-              f"Load before: {obs_defaut.load_p.sum():.2f}, Load after: {obs_simu.load_p.sum():.2f}")
+              f"Load before: {load_before_mw:.2f}, Load after: {load_after_mw:.2f}")
         return True, True  # Converged, but load was lost
 
-    # Simulation converged without significant load loss
     return True, False

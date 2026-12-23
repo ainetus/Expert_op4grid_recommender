@@ -15,10 +15,12 @@ The core idea:
 Supports both AC and DC load flow for flexibility.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 import networkx as nx
-from typing import Dict, List, Tuple, Optional, Any, TYPE_CHECKING
+from typing import Dict, FrozenSet, List, Tuple, Optional, Any, TYPE_CHECKING
 import pypowsybl.loadflow as lf
 
 from expert_op4grid_recommender.graph_analysis.null_flow_options import null_flow_kwargs
@@ -28,6 +30,25 @@ if TYPE_CHECKING:
     from .network_manager import NetworkManager
     from .observation import PypowsyblObservation
     from .simulation_env import SimulationEnvironment
+
+
+@dataclass(frozen=True, eq=False)
+class SolvedCut:
+    """An observation's state once more lines are open, as one load flow solved it.
+
+    What was solved: ``lines`` open on top of those open in ``obs``, in the
+    ``use_dc`` / ``fast_mode`` load flow. What it gave: one value per branch in
+    ``name_line`` order, 0 where there is none (every one, if it did not converge).
+    """
+    obs: 'PypowsyblObservation'
+    lines: FrozenSet[str]
+    use_dc: bool
+    fast_mode: bool
+    converged: bool
+    p1: np.ndarray  # MW, at terminal 1
+    i1: np.ndarray  # A
+    i2: np.ndarray
+    load_mw: float  # load served
 
 
 class OverflowSimulator:
@@ -52,7 +73,8 @@ class OverflowSimulator:
                  obs: 'PypowsyblObservation',
                  use_dc: bool = False,
                  param_options: Optional[Dict] = None,
-                 fast_mode: bool = True):
+                 fast_mode: bool = True,
+                 solved_cut: Optional[SolvedCut] = None):
         """
         Initialize the overflow simulator.
         
@@ -62,6 +84,8 @@ class OverflowSimulator:
             use_dc: If True, use DC load flow. If False, use AC (default).
             param_options: Configuration parameters (thresholds, etc.)
             fast_mode: If True, uses fast mode for load flow.
+            solved_cut: A cut already solved, which ``solve_cut`` returns
+                instead of solving it again when asked for the same one.
         """
         self._nm = network_manager
         self._obs = obs
@@ -69,6 +93,7 @@ class OverflowSimulator:
         self._use_dc = use_dc
         self._param_options = param_options or {}
         self._fast_mode = fast_mode
+        self._solved_cut = solved_cut
 
         # The base flows below come from the observation. When the graph runs
         # in DC on an AC observation (USE_DC_FOR_OVERFLOW_GRAPH alone), DC
@@ -99,15 +124,9 @@ class OverflowSimulator:
 
     def _build_vnom_or_arr(self, line_names) -> np.ndarray:
         """Origin-side nominal voltage (kV) per branch, aligned to ``name_line``."""
-        vl_nom = self._net.get_voltage_levels()['nominal_v']
-        lines_vl1 = self._nm._cached_lines_df['voltage_level1_id'].to_dict()
-        trafos_vl1 = self._nm._cached_trafos_df['voltage_level1_id'].to_dict()
-        out = np.full(len(line_names), np.nan)
-        for i, lid in enumerate(line_names):
-            vl_id = trafos_vl1.get(lid) if lid in self._nm._trafos_set else lines_vl1.get(lid)
-            if vl_id is not None and vl_id in vl_nom.index:
-                out[i] = float(vl_nom.loc[vl_id])
-        return out
+        vl_nom = self._nm.get_voltage_levels()['nominal_v'].to_dict()
+        origin = self._nm._line_or_sub
+        return np.array([vl_nom.get(origin.get(lid), np.nan) for lid in line_names], dtype=float)
 
     def _dc_currents_from_power(self, p_arr: np.ndarray) -> np.ndarray:
         """Approximate current magnitude (A) from DC active power (MW):
@@ -156,6 +175,40 @@ class OverflowSimulator:
         dc_cut = self._nm.get_line_p1_array(nan_as_zero=False)
         ac_base = np.nan_to_num(np.asarray(self._base_flows_arr, dtype=float))
         return True, np.where(np.isnan(dc_cut), 0.0, ac_base + dc_cut - dc_base)
+
+    def solve_cut(self, lines_to_disconnect: List[str]) -> SolvedCut:
+        """Open ``lines_to_disconnect`` in the observation's state and solve it.
+
+        On a variant of the base network, dropped before returning. The cut given
+        to the constructor is returned as is when it is this one: same
+        observation, same lines, same load flow.
+        """
+        cut = (self._obs, frozenset(lines_to_disconnect), self._use_dc, self._fast_mode)
+        given = self._solved_cut
+        if given is not None and given.obs is self._obs and (
+                given.lines, given.use_dc, given.fast_mode) == cut[1:]:
+            return given
+
+        nm = self._nm
+        variant_id = "overflow_cut"
+        nm.create_variant(variant_id)
+        nm.set_working_variant(variant_id)
+        try:
+            # The base variant lacks the lines the observation has open (the
+            # contingency): open them again.
+            already_disconnected = list(nm.name_line[~self._obs.line_status])
+            converged, p1 = self._solve_after_cut(already_disconnected, lines_to_disconnect)
+            if self._use_dc:  # a DC load flow computes no current
+                i1 = i2 = self._dc_currents_from_power(p1)
+            elif converged:
+                i1, i2 = nm.get_line_currents_array()
+            else:
+                i1 = i2 = np.zeros(nm.n_line)
+            load_mw = float(self._net.get_loads(attributes=['p'])['p'].sum()) if converged else 0.0
+            return SolvedCut(*cut, converged, p1, i1, i2, load_mw)
+        finally:
+            nm.set_working_variant(nm.base_variant_id)
+            nm.remove_variant(variant_id)
 
     def _get_line_flows(self) -> Dict[str, float]:
         """Get active power flows for all lines (MW at terminal 1)."""
@@ -262,13 +315,7 @@ class OverflowSimulator:
                                       thermal_limits: Dict[str, float]
                                       ) -> Tuple[pd.DataFrame, np.ndarray]:
         """
-        Compute flow changes AND rho values in a single load flow pass.
-
-        This method combines what was previously done in two separate methods:
-        - compute_flow_changes_after_disconnection (for DataFrame)
-        - _create_obs_linecut (for rho values)
-
-        By doing both in one pass, we avoid running load flow twice.
+        Compute flow changes AND rho values from a single solve of the cut.
 
         Args:
             lines_to_disconnect: List of line IDs to disconnect (overloaded lines)
@@ -277,148 +324,43 @@ class OverflowSimulator:
         Returns:
             Tuple of (flow_changes_df, rho_array)
         """
-        # Create variant
-        variant_id = "flow_change_and_rho_analysis"
-        self._nm.create_variant(variant_id)
-        self._nm.set_working_variant(variant_id)
+        from expert_op4grid_recommender.config import MAX_RHO_BOTH_EXTREMITIES
 
-        try:
-            # Re-apply any lines that are already disconnected in the observation
-            line_names = self._nm.name_line
-            line_status = self._obs.line_status
-            disconnected_mask = ~line_status
-            n_lines = len(line_names)
+        line_names = self._nm.name_line
+        solved = self.solve_cut(lines_to_disconnect)
+        df = self._flow_changes_frame(lines_to_disconnect, solved.p1)
 
-            # Collect all lines to disconnect
-            disconnected_indices = np.where(disconnected_mask)[0]
-            already_disconnected = [line_names[i] for i in disconnected_indices]
+        i1_arr = np.abs(solved.i1)
+        i2_arr = np.abs(solved.i2)
 
-            # Solve the post-cut state ONCE for both DataFrame and rho computation
-            converged, new_flows_arr = self._solve_after_cut(already_disconnected,
-                                                             lines_to_disconnect)
-
-            # ===== Extract data for BOTH outputs from this single solve =====
-
-            if converged:
-                # Get currents for rho computation
-                i1_arr, i2_arr = self._nm.get_line_currents_array()
+        # Get thermal limits as arrays
+        limit_or_list = []
+        limit_ex_list = []
+        for lid in line_names:
+            limit = thermal_limits.get(lid, 9999.0)
+            if isinstance(limit, (tuple, list)):
+                limit_or_list.append(limit[0])
+                limit_ex_list.append(limit[1])
             else:
-                i1_arr = np.zeros(n_lines)
-                i2_arr = np.zeros(n_lines)
+                limit_or_list.append(limit)
+                limit_ex_list.append(limit)
+        thermal_or_arr = np.array(limit_or_list)
+        thermal_ex_arr = np.array(limit_ex_list)
 
-            # ===== BUILD DATAFRAME (same logic as before) =====
-            idx_or = self._nm._cached_line_or_subid.copy()
-            idx_ex = self._nm._cached_line_ex_subid.copy()
+        if MAX_RHO_BOTH_EXTREMITIES:
+            rho_or = np.where(thermal_or_arr > 0, i1_arr / thermal_or_arr, 0.0)
+            rho_ex = np.where(thermal_ex_arr > 0, i2_arr / thermal_ex_arr, 0.0)
+            rho = np.maximum(rho_or, rho_ex)
+        else:
+            # Create trafo mask for using i1 vs max(i1, i2)
+            trafo_mask = np.array([lid in self._nm._trafos_set for lid in line_names])
 
-            init_flows = self._base_flows_arr.copy()
-            init_flows = np.where(np.isnan(init_flows), 0.0, init_flows)
+            # Compute i_for_rho: use i1 for transformers, max(i1, i2) for lines
+            i_for_rho = np.where(trafo_mask, i1_arr, np.maximum(i1_arr, i2_arr))
+            # Compute rho (avoid division by zero)
+            rho = np.where(thermal_or_arr > 0, i_for_rho / thermal_or_arr, 0.0)
 
-            # branch_direction_swaps - vectorized
-            swap_mask = (init_flows < 0) & (init_flows != 0.0)
-            idx_or_swapped = np.where(swap_mask, idx_ex, idx_or)
-            idx_ex_swapped = np.where(swap_mask, idx_or, idx_ex)
-            idx_or = idx_or_swapped
-            idx_ex = idx_ex_swapped
-            init_flows_abs = np.where(swap_mask, np.abs(init_flows), init_flows)
-
-            # Apply swap correction to new_flows
-            new_flows = np.where(swap_mask, -new_flows_arr, new_flows_arr)
-            new_flows = np.where(np.isnan(new_flows), 0.0, new_flows)
-
-            # Compute new_flows_swapped
-            new_flows_swapped = (new_flows < 0) & (np.abs(new_flows) > np.abs(init_flows_abs))
-
-            # Compute delta_flows
-            abs_new = np.abs(new_flows)
-            abs_init = np.abs(init_flows_abs)
-            delta_flows = abs_new - abs_init
-
-            # Case 1: Flow reversed and stronger
-            case1_mask = new_flows_swapped
-            delta_flows = np.where(case1_mask, abs_new + abs_init, delta_flows)
-            idx_or = np.where(case1_mask, idx_ex, idx_or)
-            idx_ex_temp = np.where(case1_mask, idx_or_swapped, idx_ex)
-            idx_ex = idx_ex_temp
-
-            # Case 2: Signs differ but new flow is weaker
-            sign_new = np.sign(new_flows)
-            sign_init = np.sign(init_flows_abs)
-            case2_mask = (sign_new != sign_init) & (new_flows != 0) & (init_flows_abs != 0) & ~case1_mask
-            delta_flows = np.where(case2_mask, -(abs_new + abs_init), delta_flows)
-
-            # Compute gray_edges
-            if lines_to_disconnect:
-                first_ltc_idx = self._nm.get_line_idx(lines_to_disconnect[0])
-                if first_ltc_idx >= 0:
-                    ltc_report = np.abs(delta_flows[first_ltc_idx])
-                else:
-                    ltc_report = np.abs(delta_flows).max()
-            else:
-                ltc_report = np.abs(delta_flows).max()
-
-            threshold = self._param_options.get("ThresholdReportOfLine", 0.05)
-            max_overload = ltc_report * float(threshold)
-            gray_edges = np.abs(delta_flows) < max_overload
-
-            df = pd.DataFrame({
-                'idx_or': idx_or,
-                'idx_ex': idx_ex,
-                'init_flows': init_flows_abs,
-                'line_name': line_names,
-                'swapped': swap_mask,
-                'new_flows': new_flows,
-                'new_flows_swapped': new_flows_swapped,
-                'delta_flows': delta_flows,
-                'gray_edges': gray_edges,
-            })
-
-            # ===== COMPUTE RHO (same logic as _create_obs_linecut) =====
-            from expert_op4grid_recommender.config import MAX_RHO_BOTH_EXTREMITIES
-
-            # In DC the load flow does not populate branch currents (i1/i2 = 0),
-            # so derive them from the post-cut active-power flow (DC, or AC base
-            # + DC transfer) — otherwise the overflow-graph rho collapses to 0
-            # and no line reads as overloaded.
-            if self._use_dc:
-                i_dc = self._dc_currents_from_power(new_flows_arr)
-                i1_arr = i_dc
-                i2_arr = i_dc
-
-            i1_arr = np.abs(i1_arr)
-            i2_arr = np.abs(i2_arr)
-
-            # Get thermal limits as arrays
-            limit_or_list = []
-            limit_ex_list = []
-            for lid in line_names:
-                limit = thermal_limits.get(lid, 9999.0)
-                if isinstance(limit, (tuple, list)):
-                    limit_or_list.append(limit[0])
-                    limit_ex_list.append(limit[1])
-                else:
-                    limit_or_list.append(limit)
-                    limit_ex_list.append(limit)
-            thermal_or_arr = np.array(limit_or_list)
-            thermal_ex_arr = np.array(limit_ex_list)
-
-            if MAX_RHO_BOTH_EXTREMITIES:
-                rho_or = np.where(thermal_or_arr > 0, i1_arr / thermal_or_arr, 0.0)
-                rho_ex = np.where(thermal_ex_arr > 0, i2_arr / thermal_ex_arr, 0.0)
-                rho = np.maximum(rho_or, rho_ex)
-            else:
-                # Create trafo mask for using i1 vs max(i1, i2)
-                trafo_mask = np.array([lid in self._nm._trafos_set for lid in line_names])
-    
-                # Compute i_for_rho: use i1 for transformers, max(i1, i2) for lines
-                i_for_rho = np.where(trafo_mask, i1_arr, np.maximum(i1_arr, i2_arr))
-                # Compute rho (avoid division by zero)
-                rho = np.where(thermal_or_arr > 0, i_for_rho / thermal_or_arr, 0.0)
-
-            return df, rho
-
-        finally:
-            self._nm.set_working_variant(self._nm.base_variant_id)
-            self._nm.remove_variant(variant_id)
+        return df, rho
 
     def compute_flow_changes_after_disconnection(self,
                                                    lines_to_disconnect: List[str]
@@ -426,120 +368,101 @@ class OverflowSimulator:
         """
         Compute flow changes when specified lines are disconnected.
 
-        This method replicates alphaDeesp's Simulation.create_df() logic exactly.
-        OPTIMIZED: Uses vectorized numpy operations instead of row-by-row iteration.
-
         Args:
             lines_to_disconnect: List of line IDs to disconnect
 
         Returns:
             DataFrame with columns matching alphaDeesp's Grid2opSimulation format
         """
-        # Create variant
-        variant_id = "flow_change_analysis"
-        self._nm.create_variant(variant_id)
-        self._nm.set_working_variant(variant_id)
+        return self._flow_changes_frame(lines_to_disconnect,
+                                        self.solve_cut(lines_to_disconnect).p1)
 
-        try:
-            # IMPORTANT: First, re-apply any lines that are already disconnected in the observation
-            # The observation was created from a simulated state (with contingency applied),
-            # but the network manager's base variant doesn't have those disconnections.
-            line_names = self._nm.name_line
-            line_status = self._obs.line_status
-            disconnected_mask = ~line_status
+    def _flow_changes_frame(self, lines_to_disconnect: List[str],
+                            new_flows_arr: np.ndarray) -> pd.DataFrame:
+        """Flow of each branch before and after the cut.
 
-            disconnected_indices = np.where(disconnected_mask)[0]
-            already_disconnected = [line_names[i] for i in disconnected_indices]
+        Replicates alphaDeesp's Simulation.create_df() logic exactly, vectorised.
+        """
+        line_names = self._nm.name_line
 
-            # Get new flows (signed values, like alphaDeesp's cut_lines_and_recomputes_flows)
-            _converged, new_flows_arr = self._solve_after_cut(already_disconnected,
-                                                              lines_to_disconnect)
+        # ===== STEP 1: Build initial arrays (vectorized) =====
+        # Use pre-cached indices from NetworkManager
+        idx_or = self._nm._cached_line_or_subid.copy()
+        idx_ex = self._nm._cached_line_ex_subid.copy()
 
-            # ===== STEP 1: Build initial arrays (vectorized) =====
-            # Use pre-cached indices from NetworkManager
-            idx_or = self._nm._cached_line_or_subid.copy()
-            idx_ex = self._nm._cached_line_ex_subid.copy()
+        # OPTIMIZATION: Use pre-computed array directly
+        init_flows = self._base_flows_arr.copy()
+        init_flows = np.where(np.isnan(init_flows), 0.0, init_flows)
 
-            # OPTIMIZATION: Use pre-computed array directly
-            init_flows = self._base_flows_arr.copy()
-            init_flows = np.where(np.isnan(init_flows), 0.0, init_flows)
+        # ===== STEP 2: branch_direction_swaps - vectorized =====
+        # Swap when init_flows < 0
+        swap_mask = (init_flows < 0) & (init_flows != 0.0)
 
-            # ===== STEP 2: branch_direction_swaps - vectorized =====
-            # Swap when init_flows < 0
-            swap_mask = (init_flows < 0) & (init_flows != 0.0)
+        # Swap idx_or and idx_ex where needed
+        idx_or_swapped = np.where(swap_mask, idx_ex, idx_or)
+        idx_ex_swapped = np.where(swap_mask, idx_or, idx_ex)
+        idx_or = idx_or_swapped
+        idx_ex = idx_ex_swapped
 
-            # Swap idx_or and idx_ex where needed
-            idx_or_swapped = np.where(swap_mask, idx_ex, idx_or)
-            idx_ex_swapped = np.where(swap_mask, idx_or, idx_ex)
-            idx_or = idx_or_swapped
-            idx_ex = idx_ex_swapped
+        # Make init_flows absolute where swapped
+        init_flows_abs = np.where(swap_mask, np.abs(init_flows), init_flows)
 
-            # Make init_flows absolute where swapped
-            init_flows_abs = np.where(swap_mask, np.abs(init_flows), init_flows)
+        # ===== STEP 3: Get new_flows and apply swapped correction - vectorized =====
+        new_flows = np.where(swap_mask, -new_flows_arr, new_flows_arr)
+        new_flows = np.where(np.isnan(new_flows), 0.0, new_flows)
 
-            # ===== STEP 3: Get new_flows and apply swapped correction - vectorized =====
-            new_flows = np.where(swap_mask, -new_flows_arr, new_flows_arr)
-            new_flows = np.where(np.isnan(new_flows), 0.0, new_flows)
+        # ===== STEP 4: Compute new_flows_swapped - vectorized =====
+        # True if new_flows < 0 AND |new_flows| > |init_flows|
+        new_flows_swapped = (new_flows < 0) & (np.abs(new_flows) > np.abs(init_flows_abs))
 
-            # ===== STEP 4: Compute new_flows_swapped - vectorized =====
-            # True if new_flows < 0 AND |new_flows| > |init_flows|
-            new_flows_swapped = (new_flows < 0) & (np.abs(new_flows) > np.abs(init_flows_abs))
+        # ===== STEP 5: Compute delta_flows - vectorized =====
+        abs_new = np.abs(new_flows)
+        abs_init = np.abs(init_flows_abs)
 
-            # ===== STEP 5: Compute delta_flows - vectorized =====
-            abs_new = np.abs(new_flows)
-            abs_init = np.abs(init_flows_abs)
+        # Default: same direction - simple difference
+        delta_flows = abs_new - abs_init
 
-            # Default: same direction - simple difference
-            delta_flows = abs_new - abs_init
+        # Case 1: Flow reversed and stronger (new_flows_swapped)
+        case1_mask = new_flows_swapped
+        delta_flows = np.where(case1_mask, abs_new + abs_init, delta_flows)
 
-            # Case 1: Flow reversed and stronger (new_flows_swapped)
-            case1_mask = new_flows_swapped
-            delta_flows = np.where(case1_mask, abs_new + abs_init, delta_flows)
+        # When new_flows_swapped, swap idx_or/idx_ex
+        idx_or = np.where(case1_mask, idx_ex, idx_or)
+        idx_ex_temp = np.where(case1_mask, idx_or_swapped, idx_ex)
+        idx_ex = idx_ex_temp
 
-            # When new_flows_swapped, swap idx_or/idx_ex
-            idx_or = np.where(case1_mask, idx_ex, idx_or)
-            idx_ex_temp = np.where(case1_mask, idx_or_swapped, idx_ex)
-            idx_ex = idx_ex_temp
+        # Case 2: Signs differ but new flow is weaker - negative delta
+        sign_new = np.sign(new_flows)
+        sign_init = np.sign(init_flows_abs)
+        case2_mask = (sign_new != sign_init) & (new_flows != 0) & (init_flows_abs != 0) & ~case1_mask
+        delta_flows = np.where(case2_mask, -(abs_new + abs_init), delta_flows)
 
-            # Case 2: Signs differ but new flow is weaker - negative delta
-            sign_new = np.sign(new_flows)
-            sign_init = np.sign(init_flows_abs)
-            case2_mask = (sign_new != sign_init) & (new_flows != 0) & (init_flows_abs != 0) & ~case1_mask
-            delta_flows = np.where(case2_mask, -(abs_new + abs_init), delta_flows)
-
-            # ===== STEP 6: Compute gray_edges - vectorized =====
-            if lines_to_disconnect:
-                first_ltc_idx = self._nm.get_line_idx(lines_to_disconnect[0])
-                if first_ltc_idx >= 0:
-                    ltc_report = np.abs(delta_flows[first_ltc_idx])
-                else:
-                    ltc_report = np.abs(delta_flows).max()
+        # ===== STEP 6: Compute gray_edges - vectorized =====
+        if lines_to_disconnect:
+            first_ltc_idx = self._nm.get_line_idx(lines_to_disconnect[0])
+            if first_ltc_idx >= 0:
+                ltc_report = np.abs(delta_flows[first_ltc_idx])
             else:
                 ltc_report = np.abs(delta_flows).max()
+        else:
+            ltc_report = np.abs(delta_flows).max()
 
-            threshold = self._param_options.get("ThresholdReportOfLine", 0.05)
-            max_overload = ltc_report * float(threshold)
-            gray_edges = np.abs(delta_flows) < max_overload
+        threshold = self._param_options.get("ThresholdReportOfLine", 0.05)
+        max_overload = ltc_report * float(threshold)
+        gray_edges = np.abs(delta_flows) < max_overload
 
-            # Build DataFrame
-            df = pd.DataFrame({
-                'idx_or': idx_or,
-                'idx_ex': idx_ex,
-                'init_flows': init_flows_abs,
-                'line_name': line_names,
-                'swapped': swap_mask,
-                'new_flows': new_flows,
-                'new_flows_swapped': new_flows_swapped,
-                'delta_flows': delta_flows,
-                'gray_edges': gray_edges,
-            })
+        return pd.DataFrame({
+            'idx_or': idx_or,
+            'idx_ex': idx_ex,
+            'init_flows': init_flows_abs,
+            'line_name': line_names,
+            'swapped': swap_mask,
+            'new_flows': new_flows,
+            'new_flows_swapped': new_flows_swapped,
+            'delta_flows': delta_flows,
+            'gray_edges': gray_edges,
+        })
 
-            return df
-
-        finally:
-            self._nm.set_working_variant(self._nm.base_variant_id)
-            self._nm.remove_variant(variant_id)
-    
     def get_dataframe(self) -> pd.DataFrame:
         """
         Get base flow information as DataFrame.
@@ -708,7 +631,8 @@ def build_overflow_graph_pypowsybl(env: 'SimulationEnvironment',
                                     do_consolidate_graph: bool = True,
                                     use_dc: bool = False,
                                     param_options: Optional[Dict] = None,
-                                    extra_lines_to_cut_ids: Optional[List[int]] = None):
+                                    extra_lines_to_cut_ids: Optional[List[int]] = None,
+                                    solved_cut: Optional[SolvedCut] = None):
     """
     Build overflow graph using pure pypowsybl.
     
@@ -726,6 +650,9 @@ def build_overflow_graph_pypowsybl(env: 'SimulationEnvironment',
         do_consolidate_graph: Whether to consolidate the graph
         use_dc: If True, use DC load flow. If False, use AC load flow.
         param_options: Configuration parameters
+        extra_lines_to_cut_ids: Indices of lines cut along with the overloads
+        solved_cut: The cut already solved by the overload check; used when it
+            is the one of this graph, solved here otherwise
         
     Returns:
         Tuple containing:
@@ -762,7 +689,8 @@ def build_overflow_graph_pypowsybl(env: 'SimulationEnvironment',
         plot=False,
         simu_step=timestep,
         use_dc=use_dc,
-        fast_mode=fast_mode
+        fast_mode=fast_mode,
+        solved_cut=solved_cut
     )
 
     # Get flow changes DataFrame
@@ -907,7 +835,8 @@ class AlphaDeespAdapter:
                  plot: bool = False,
                  simu_step: int = 0,
                  use_dc: bool = False,
-                 fast_mode: bool = True):
+                 fast_mode: bool = True,
+                 solved_cut: Optional[SolvedCut] = None):
         """
         Initialize adapter with alphaDeesp-compatible interface.
         
@@ -921,6 +850,7 @@ class AlphaDeespAdapter:
             plot: Enable plotting
             simu_step: Simulation timestep
             use_dc: Use DC load flow
+            solved_cut: The cut of ``ltc``, if already solved
         """
         self._obs = obs
         self._action_space = action_space
@@ -940,7 +870,8 @@ class AlphaDeespAdapter:
             obs=obs,
             use_dc=use_dc,
             param_options=param_options,
-            fast_mode=fast_mode
+            fast_mode=fast_mode,
+            solved_cut=solved_cut
         )
         
         # Build topology info

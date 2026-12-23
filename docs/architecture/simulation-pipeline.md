@@ -292,6 +292,33 @@ solved in DC (`USE_DC_LOAD_FLOW`, or the divergence fallback, both of which
 set `NetworkManager._default_dc`), base and cut are already consistent and
 the cut is solved once.
 
+### 3.9 The state after the cut, solved once (`SolvedCut`)
+
+Step 2 needs the state of the grid once the overloaded lines are open, on top
+of the contingency, twice:
+
+- `PypowsyblBackend.check_simu_overloads` checks that it converges and loses no
+  load, before anything is built on it;
+- the overflow graph reads its flows and its loadings.
+
+`OverflowSimulator.solve_cut` solves it for both, on a variant of the base
+network that it drops before returning. The check keeps the result, a
+`SolvedCut`, and `PypowsyblBackend.build_overflow_graph` hands it to the graph's
+simulator. A `SolvedCut` names what was solved: the observation, the lines, AC
+or DC, `fast_mode`. `solve_cut` returns the one it was given only when all four
+match, and solves anything else:
+
+| Case | Why it is another state |
+|------|------------------------|
+| `extra_lines_to_cut_ids` | the graph cuts more lines than the check |
+| `USE_DC_FOR_OVERFLOW_GRAPH` alone | AC check, DC graph (§ 3.8) |
+| divergence fallback (`switch_to_dc`) | the observation is a new one, solved in DC |
+| lines back from maintenance | the general check closes them (`utils.simulation.check_simu_overloads`), the graph leaves them open |
+
+The result is taken once: the next check, or the graph, forgets it. A cut that
+did not converge is handed over too, with every flow at 0, for
+`DO_FORCE_OVERLOAD_GRAPH_EVEN_IF_GRAPH_BROKEN_APART`.
+
 ## 4. `obs.simulate(action)` — the canonical action simulation
 
 Signature:

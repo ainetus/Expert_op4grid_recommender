@@ -228,6 +228,10 @@ expert_op4grid_recommender/
     (one entry per family). Disconnection/PST scoring share the memoised
     `_get_disconnection_bounds()` (frozen `DisconnectionBounds`). The three
     injection families share `InjectionDiscoveryBase`.
+  - **Red loops**: `g_distribution_graph.get_loops()` lists every path between
+    two hubs, over 100,000 on a meshed grid. Go through it once per run
+    (`_red_loop_nodes` for its nodes), never once per candidate, and iterate
+    over the `Path` column rather than index it row by row.
   - `discover_and_prioritize(n_action_max) -> (Dict[action_id, action], action_scores)` — returns a **tuple** (despite an older `-> Dict` hint)
   - Action types discovered:
     1. `verify_relevant_reconnections` — line reconnections
@@ -248,6 +252,12 @@ expert_op4grid_recommender/
 - **`get_constrained_and_dispatch_paths(g_distribution, obs, ...) -> (lines_constrained, nodes_constrained, lines_dispatch, nodes_dispatch)`**
 
 - **`identify_overload_lines_to_keep_overflow_graph_connected(obs, overload_ids, ...) -> (ids_kept, islanded_subs)`**
+
+- **`make_overflow_graph_visualization(env, overflow_sim, g_overflow, ...) -> svg`**
+  - Styles only the part of the graph that is drawn (`_drawn_part_only`): with
+    `DRAW_ONLY_SIGNIFICANT_EDGES`, a gray edge that is not drawn gets no style.
+  - Reads the voltage levels from the network `env` has in memory (pypowsybl
+    backend); `get_zone_voltage_levels(config.ENV_PATH)` is for grid2op only.
 
 ### Environment Setup
 - **`setup_environment_configs(analysis_date) -> (env, obs, path, name, layout, actions, non_reco_lines, care_lines)`**
@@ -547,8 +557,16 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.6` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.6.post1` (see `CHANGELOG.md` for full history)
 
+> **v0.3.6.post1 highlights** (speed, same results): the overflow graph takes
+> 33 to 55 % less time. The state after the cut of the overloads is solved once,
+> by the check, and handed to the graph (`SolvedCut`); only the drawn part of the
+> graph is styled; the voltage levels are read from the network in memory, not
+> from its file. Scoring the node splits no longer reads every red loop again for
+> each substation (57 s down to 2 s on one 380/400 kV contingency, with
+> expertop4grid 0.3.6.post1). See `docs/release-notes/v0.3.6.post1.md`.
+>
 > **v0.3.6 highlights** (disconnection scores with an empty window, #138): a
 > line near its limit in N-1 can set `max_redispatch` below `min_redispatch`.
 > The bell then scored every disconnection 0, and they kept their id order.
@@ -864,6 +882,12 @@ combined = action1 + action2
    AC base flows. Never compare DC post-cut flows to the AC observation
    directly — the AC/DC gap (losses, slack distribution) would land on every
    branch (`docs/architecture/simulation-pipeline.md` § 3.8).
+
+   The state after the cut of the overloads is solved once per graph:
+   `PypowsyblBackend.check_simu_overloads` keeps it (`SolvedCut`) and
+   `build_overflow_graph` hands it over. Whatever changes that state must be
+   compared in `OverflowSimulator.solve_cut`, or the graph would show another
+   one (§ 3.9).
 
 5. **alphaDeesp dependency**: `expertop4grid >= 0.2.8` is required for `AlphaDeesp_warmStart`.
 

@@ -12,6 +12,7 @@
 import os
 import glob
 import shutil
+from contextlib import contextmanager
 import numpy as np
 import networkx as nx
 import pypowsybl as pp
@@ -126,8 +127,7 @@ def get_zone_voltage_levels(env_path):
         return _zone_voltage_levels_cache[cache_key]
 
     n_zone = pp.network.load(str(network_file_path))
-    df_volt = n_zone.get_voltage_levels()
-    result = {sub: volt for sub, volt in zip(df_volt.index, df_volt.nominal_v)}
+    result = _nominal_voltages(n_zone.get_voltage_levels())
     if cache_key is not None:
         _zone_voltage_levels_cache.clear()  # keep at most the current network
         _zone_voltage_levels_cache[cache_key] = result
@@ -165,18 +165,39 @@ def get_zone_voltage_level_names(env_path):
         return _zone_voltage_level_names_cache[cache_key]
 
     n_zone = pp.network.load(str(network_file_path))
-    df_volt = n_zone.get_voltage_levels()
+    result = _readable_names(n_zone.get_voltage_levels())
+    if cache_key is not None:
+        _zone_voltage_level_names_cache.clear()  # keep at most the current network
+        _zone_voltage_level_names_cache[cache_key] = result
+    return result
+
+
+def _nominal_voltages(df_volt):
+    """``{voltage_level_id: nominal voltage}`` of a network's voltage-level table."""
+    return {sub: volt for sub, volt in zip(df_volt.index, df_volt.nominal_v)}
+
+
+def _readable_names(df_volt):
+    """``{voltage_level_id: name}`` of a network's voltage-level table, without the
+    empty names and those that repeat the ID."""
     result = {}
     if "name" in df_volt.columns:
         for vl_id, name in zip(df_volt.index, df_volt["name"]):
             name = "" if name is None else str(name)
             if name and name != "nan" and name != str(vl_id):
                 result[str(vl_id)] = name
-
-    if cache_key is not None:
-        _zone_voltage_level_names_cache.clear()  # keep at most the current network
-        _zone_voltage_level_names_cache[cache_key] = result
     return result
+
+
+def _loaded_voltage_levels(env):
+    """Voltage-level table of the network ``env`` has in memory (pypowsybl backend), else None.
+
+    It spares the parsing of the network file, seconds on a national grid, and
+    describes the very network the graph was built on.
+    """
+    from expert_op4grid_recommender.pypowsybl_backend import NetworkManager
+    nm = getattr(env, "network_manager", None)
+    return nm.get_voltage_levels() if isinstance(nm, NetworkManager) else None
 
 
 def _sanitize_graph_label(text):
@@ -233,6 +254,31 @@ def get_graph_file_name(lines_defaut, chronic_name, timestep, use_dc_load_flow):
     return graph_file_name
 
 
+@contextmanager
+def _drawn_part_only(g_overflow):
+    """Reduce ``g_overflow.g``, meanwhile, to the nodes that a drawing without gray
+    edges shows and their neighbours: styling the rest of a large grid, thousands
+    of elements, takes longer than drawing the graph.
+
+    It is a view: what is written on it stays on the whole graph, and the nodes
+    shown keep all their edges, hidden ones included, on which their shape depends.
+    """
+    whole = g_overflow.g
+    shown, hides_some = set(), False
+    if DRAW_ONLY_SIGNIFICANT_EDGES and isinstance(whole, nx.Graph):
+        for u, v, data in whole.edges(data=True):
+            if data.get("color") != "gray" or data.get("in_evacuation_antenna"):
+                shown.update((u, v))
+            else:
+                hides_some = True
+    if hides_some:  # without any gray edge, everything is drawn, lone nodes too
+        g_overflow.g = whole.subgraph(shown.union(*(nx.all_neighbors(whole, node) for node in shown)))
+    try:
+        yield
+    finally:
+        g_overflow.g = whole
+
+
 def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_simu, save_folder, graph_file_name,
                                       lines_swapped, custom_layout=None, lines_we_care_about=None,
                                       monitoring_factor_thermal_limits=1.0,
@@ -253,8 +299,11 @@ def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_s
     - Annotating edges with significant line loading changes (before vs. after overload disconnection),
       unless the simulation uses a DC power flow model.
 
+    What :attr:`config.DRAW_ONLY_SIGNIFICANT_EDGES` leaves out of the drawing gets none of these.
+
     Args:
-        env (grid2op.Environment): The Grid2Op environment object (used to get line names).
+        env (grid2op.Environment): The Grid2Op environment object (used to get line names and,
+            with the pypowsybl backend, the voltage levels of the network it has in memory).
         overflow_sim (alphaDeesp.Grid2opSimulation): The alphaDeesp simulation object used to
             generate the graph, containing simulation results like `obs_linecut`.
         g_overflow (alphaDeesp.OverFlowGraph): The overflow graph object to be visualized.
@@ -295,10 +344,83 @@ def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_s
     rescale_factor = 3
     fontsize = 10
     node_thickness = 2
+
+    with _drawn_part_only(g_overflow):
+        applied_label_nodes = _style_overflow_graph(
+            env, overflow_sim, g_overflow, hubs, obs_simu, lines_swapped, lines_we_care_about,
+            monitoring_factor_thermal_limits, lines_constrained_path, nodes_constrained_path,
+            lines_red_loops, nodes_red_loops)
+
+    # Generate and save visualization
+    tmp_save_folder = os.path.join(save_folder, graph_file_name)
+
+    def _plot():
+        return g_overflow.plot(
+            custom_layout,
+            save_folder=tmp_save_folder,
+            fontsize=fontsize,
+            without_gray_edges=DRAW_ONLY_SIGNIFICANT_EDGES,
+            node_thickness=node_thickness,
+            rescale_factor=rescale_factor
+        )
+
+    try:
+        svg = _plot()
+    except Exception as exc:
+        # The readable-name labels must never be able to break the graph
+        # render: some Graphviz/pydot combos choke on label text that the
+        # local stack here tolerates. If the labelled render fails, drop the
+        # display labels (node identity is unchanged) and retry once so the
+        # operator still gets the graph — just with VL IDs as text.
+        if applied_label_nodes:
+            print(
+                "Overflow-graph render failed with readable node labels "
+                f"({type(exc).__name__}: {exc}); retrying with VL IDs."
+            )
+            for node in applied_label_nodes:
+                g_overflow.g.nodes[node].pop("label", None)
+            svg = _plot()
+        else:
+            raise
+
+    # Pick output format from config ("pdf" default, or "html" from PR #74).
+    output_format = config.VISUALIZATION_FORMAT.lower()
+    if output_format not in ("pdf", "html"):
+        raise ValueError(
+            f"Unsupported VISUALIZATION_FORMAT={output_format!r}; expected 'pdf' or 'html'."
+        )
+
+    generated_files = glob.glob(f"{tmp_save_folder}/Base graph/*.{output_format}")
+    if generated_files:
+        file_path = os.path.join(save_folder, graph_file_name + f".{output_format}")
+        os.makedirs(save_folder, exist_ok=True)
+        shutil.move(generated_files[0], file_path)
+        shutil.rmtree(tmp_save_folder)
+        print("Overflow graph visualization has been saved in: " + file_path)
+    elif output_format == "html":
+        print(
+            "HTML export not found — make sure expertop4grid includes the "
+            "interactive HTML viewer from PR #74."
+        )
+
+    return svg
+
+
+def _style_overflow_graph(env, overflow_sim, g_overflow, hubs, obs_simu, lines_swapped, lines_we_care_about,
+                          monitoring_factor_thermal_limits, lines_constrained_path, nodes_constrained_path,
+                          lines_red_loops, nodes_red_loops):
+    """Write colours, shapes, labels and viewer flags on ``g_overflow`` (arguments of
+    :func:`make_overflow_graph_visualization`). Returns the nodes given a readable label.
+    """
     shape_hub = "diamond"
 
-    # STEP 2: Use the path from the config file, not env.path
-    df_volt_dict = get_zone_voltage_levels(config.ENV_PATH)
+    # The network of the study is in memory with the pypowsybl backend; with
+    # grid2op, read it from the path of the config file, not env.path
+    loaded_voltage_levels = _loaded_voltage_levels(env)
+    if loaded_voltage_levels is not None:
+        df_volt_dict = _nominal_voltages(loaded_voltage_levels)
+    else:
+        df_volt_dict = get_zone_voltage_levels(config.ENV_PATH)
 
     voltage_levels=set(df_volt_dict.values())
     voltage_colors = {400: "red",350: "red", 225: "darkgreen", 150: "turquoise",110: "orange",90: "gold", 63: "purple", 20: "pink", 24: "pink", 10: "pink",
@@ -315,7 +437,7 @@ def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_s
 
     # Add node numbers
     number_nodal_dict = {sub_name: len(set(obs_simu.sub_topology(i)) - {-1}) for i, sub_name in
-                         enumerate(obs_simu.name_sub)}
+                         enumerate(obs_simu.name_sub) if sub_name in g_overflow.g}
     g_overflow.set_electrical_node_number(number_nodal_dict)
 
     # Use human-readable voltage-level names as the displayed node labels.
@@ -329,7 +451,10 @@ def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_s
     applied_label_nodes = []
     if config.USE_VOLTAGE_LEVEL_NAMES_IN_GRAPH:
         try:
-            vl_name_map = get_zone_voltage_level_names(config.ENV_PATH)
+            if loaded_voltage_levels is not None:
+                vl_name_map = _readable_names(loaded_voltage_levels)
+            else:
+                vl_name_map = get_zone_voltage_level_names(config.ENV_PATH)
             if vl_name_map:
                 label_map = {
                     node: _sanitize_graph_label(vl_name_map[str(node)])
@@ -416,56 +541,4 @@ def make_overflow_graph_visualization(env, overflow_sim, g_overflow, hubs, obs_s
             lines_red_loops=lines_red_loops,
             nodes_red_loops=nodes_red_loops,
         )
-    # Generate and save visualization
-    tmp_save_folder = os.path.join(save_folder, graph_file_name)
-
-    def _plot():
-        return g_overflow.plot(
-            custom_layout,
-            save_folder=tmp_save_folder,
-            fontsize=fontsize,
-            without_gray_edges=DRAW_ONLY_SIGNIFICANT_EDGES,
-            node_thickness=node_thickness,
-            rescale_factor=rescale_factor
-        )
-
-    try:
-        svg = _plot()
-    except Exception as exc:
-        # The readable-name labels must never be able to break the graph
-        # render: some Graphviz/pydot combos choke on label text that the
-        # local stack here tolerates. If the labelled render fails, drop the
-        # display labels (node identity is unchanged) and retry once so the
-        # operator still gets the graph — just with VL IDs as text.
-        if applied_label_nodes:
-            print(
-                "Overflow-graph render failed with readable node labels "
-                f"({type(exc).__name__}: {exc}); retrying with VL IDs."
-            )
-            for node in applied_label_nodes:
-                g_overflow.g.nodes[node].pop("label", None)
-            svg = _plot()
-        else:
-            raise
-
-    # Pick output format from config ("pdf" default, or "html" from PR #74).
-    output_format = config.VISUALIZATION_FORMAT.lower()
-    if output_format not in ("pdf", "html"):
-        raise ValueError(
-            f"Unsupported VISUALIZATION_FORMAT={output_format!r}; expected 'pdf' or 'html'."
-        )
-
-    generated_files = glob.glob(f"{tmp_save_folder}/Base graph/*.{output_format}")
-    if generated_files:
-        file_path = os.path.join(save_folder, graph_file_name + f".{output_format}")
-        os.makedirs(save_folder, exist_ok=True)
-        shutil.move(generated_files[0], file_path)
-        shutil.rmtree(tmp_save_folder)
-        print("Overflow graph visualization has been saved in: " + file_path)
-    elif output_format == "html":
-        print(
-            "HTML export not found — make sure expertop4grid includes the "
-            "interactive HTML viewer from PR #74."
-        )
-
-    return svg
+    return applied_label_nodes
