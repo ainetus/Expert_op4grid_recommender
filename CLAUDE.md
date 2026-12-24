@@ -559,8 +559,15 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.6.post1` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.7` (see `CHANGELOG.md` for full history)
 
+> **v0.3.7 highlights** (actions one by one, #141): `iter_analysis_step2_discovery`
+> yields an `AssessedAction` after each simulation, then returns the result of
+> `run_analysis_step2_discovery`; Co-Study4Grid shows the cards with it while the
+> others are still simulated. The simulation of an action reads the columns it
+> uses, and the switches of the grid are listed once per network. Same results.
+> See `docs/release-notes/v0.3.7.md`.
+>
 > **v0.3.6.post1 highlights** (speed, same results): the overflow graph takes
 > 33 to 55 % less time. The state after the cut of the overloads is solved once,
 > by the check, and handed to the graph (`SolvedCut`); only the drawn part of the
