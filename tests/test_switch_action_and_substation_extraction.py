@@ -139,6 +139,7 @@ class TestSwitchAction:
         # Create a mock network manager with realistic switch index
         mock_nm = MagicMock()
         mock_nm.network = create_mock_network_with_topology()
+        mock_nm.switch_ids = frozenset(mock_nm.network.get_switches().index)
         
         # Apply the action
         action.apply(mock_nm)

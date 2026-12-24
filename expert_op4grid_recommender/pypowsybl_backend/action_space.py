@@ -82,11 +82,10 @@ class SwitchAction(PypowsyblAction):
         def apply_switch_changes(nm: 'NetworkManager'):
             net = nm.network
 
-            # P3: fetch the switch index ONCE per apply (was 1-2 full ~85k-row
-            # table fetches per switch id). The set of switches is variant-
-            # invariant — only their `open` column changes — so a single read at
-            # the top of apply is correct regardless of the active variant.
-            switch_ids = set(net.get_switches().index)
+            # The set of switches is variant-invariant — only their `open` column
+            # changes — so the network manager reads it once for all actions
+            # (a full ~85k-row table was fetched here at every apply).
+            switch_ids = nm.switch_ids
 
             to_open = []
             to_close = []
@@ -186,7 +185,7 @@ class BusAction(PypowsyblAction):
             # This implements node merging/splitting via coupler manipulation
             # Note: Selector switch toggling is NOT needed for pypowsybl for these experto actions.
             if self.substations:
-                all_switches = net.get_switches()
+                all_switches = net.get_switches(attributes=['name', 'voltage_level_id'])
                 for sub_id, topo_vector in self.substations.items():
                     try:
                         if sub_id < 0 or sub_id >= len(nm.name_sub):
@@ -290,7 +289,7 @@ class ActionSpace:
         """True when every switch of the action exists in the network."""
         if self._switch_ids is None:
             try:
-                self._switch_ids = frozenset(self._network_manager.network.get_switches().index)
+                self._switch_ids = self._network_manager.switch_ids
             except Exception:
                 self._switch_ids = frozenset()
         return all(resolve_switch_id(sid, self._switch_ids) for sid in switch_states)

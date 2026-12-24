@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-24
+
+A release on top of `0.3.6.post1` with no breaking API change: step 2 can hand
+over each action as soon as it is assessed, and the simulation of an action
+reads less. Same scores, same proposed actions, same results. Works with
+expertop4grid 0.3.5 and later (floor unchanged). See
+`docs/release-notes/v0.3.7.md`.
+
+### Added
+
+- **`iter_analysis_step2_discovery`**: `run_analysis_step2_discovery` as a
+  generator. It yields an `AssessedAction` (`action_id`, `card`, `done`,
+  `total`) after each simulation, then returns the same `AnalysisResult`.
+  - The network is on its base variant at each yield, so the caller may read it
+    between two actions. `assessment_time` leaves out what the caller does there.
+  - With the parallel reassessment, the first action only comes once they are
+    all simulated.
+
+### Changed
+
+- **The simulation of an action reads what it uses** (pypowsybl backend). The
+  state after an action was read from whole pypowsybl tables. The observation
+  now asks for the columns it uses, and takes the voltage levels of the lines
+  from memory (`NetworkManager.line_voltage_levels`).
+- **The switches of the grid are listed once per network**
+  (`NetworkManager.switch_ids`), not for every switch action.
+
 ## [0.3.6.post1] - 2026-12-23
 
 A performance release on top of `0.3.6`, with no API change: the same graphs,

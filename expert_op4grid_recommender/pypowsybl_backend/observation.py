@@ -80,21 +80,25 @@ class PypowsyblObservation:
         net = nm.network
 
         # Line and transformer information - fetch all at once including terminal buses
-        # Columns needed for: flows, status, angles, and bus assignments
+        # Columns needed for: flows, status, angles, and bus assignments. Only
+        # these cross from pypowsybl: this runs once per simulated action, and
+        # the default getters bring every column of the tables.
         line_cols = ['p1', 'q1', 'i1', 'p2', 'q2', 'i2', 'connected1', 'connected2',
-                     'bus1_id', 'bus2_id', 'voltage_level1_id', 'voltage_level2_id']
-        # nm.get_line_flows doesn't yet support bus1/2_id easily without internal logic change
-        # Let's just do it here to ensure absolute control and minimal calls
-        lines_df = net.get_lines()[line_cols]
-        trafos_df = net.get_2_windings_transformers()[line_cols]
+                     'bus1_id', 'bus2_id']
+        lines_df = net.get_lines(attributes=line_cols)
+        trafos_df = net.get_2_windings_transformers(attributes=line_cols)
         all_terminals_df = pd.concat([lines_df, trafos_df])
         reindexed_flows = all_terminals_df.reindex(nm.name_line)
+        # The voltage levels of a branch are the same in every variant
+        vl1, vl2 = nm.line_voltage_levels
+        reindexed_flows['voltage_level1_id'] = vl1
+        reindexed_flows['voltage_level2_id'] = vl2
 
         # Bus voltages and angles - fetch with voltage_level_id for bus assignments.
         # Fetch connected_component here too so the component/main-load computation
         # below reuses this single get_buses() call instead of re-fetching it twice.
         bus_cols = ['v_mag', 'v_angle', 'voltage_level_id', 'connected_component']
-        bus_data_df = net.get_buses()[bus_cols]
+        bus_data_df = net.get_buses(attributes=bus_cols)
         bus_df_aligned = bus_data_df.reindex(nm.name_sub)
 
         # Cache line currents and powers as arrays for fast access
@@ -133,10 +137,11 @@ class PypowsyblObservation:
         # Load and generation - ensure alignment with name_load/name_gen.
         # Single get_loads() call (with bus_id) reused for both the aligned
         # load arrays and the per-component load below.
-        loads_full = net.get_loads()[['p', 'q', 'bus_id', 'connected']]
+        loads_full = net.get_loads(attributes=['p', 'q', 'bus_id', 'connected'])
         loads_df = loads_full.reindex(nm.name_load)
-        gens_df = net.get_generators()[
-            ['p', 'q', 'energy_source', 'target_p', 'bus_id', 'connected']].reindex(nm.name_gen)
+        gens_df = net.get_generators(
+            attributes=['p', 'q', 'energy_source', 'target_p', 'bus_id', 'connected']
+        ).reindex(nm.name_gen)
         self._load_p = loads_df['p'].fillna(0.0).values
         self._load_q = loads_df['q'].fillna(0.0).values
         self._gen_p = gens_df['p'].fillna(0.0).values
@@ -249,8 +254,8 @@ class PypowsyblObservation:
         cached = getattr(nm, "_cached_line_rx", None)
         if cached is None:
             net = nm.network
-            lines_rx = net.get_lines()[['r', 'x']]
-            trafos_rx = net.get_2_windings_transformers()[['r', 'x']]
+            lines_rx = net.get_lines(attributes=['r', 'x'])
+            trafos_rx = net.get_2_windings_transformers(attributes=['r', 'x'])
             all_rx = pd.concat([lines_rx, trafos_rx]).reindex(nm.name_line)
             cached = (all_rx['r'].fillna(0.0).values, all_rx['x'].fillna(1e-6).values)
             nm._cached_line_rx = cached

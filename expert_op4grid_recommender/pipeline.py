@@ -33,7 +33,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -707,18 +707,63 @@ def run_analysis_step2_discovery(context: AnalysisContext,
     a free no-op.
 
     The reassessment + combined-pair phase always runs and is shared
-    across models.
+    across models. :func:`iter_analysis_step2_discovery` does the same and
+    hands over each action as soon as it is assessed.
     """
+    from expert_op4grid_recommender.utils.reassessment import reassess_prioritized_actions
+
+    output, prediction_time = _predict_actions(context, recommender, params)
+    _t_assess = time.time()
+    detailed_actions, pre_existing_info = reassess_prioritized_actions(
+        output.prioritized_actions, context
+    )
+    return _discovery_result(
+        context, output, detailed_actions, pre_existing_info,
+        prediction_time, time.time() - _t_assess,
+    )
+
+
+def iter_analysis_step2_discovery(context: AnalysisContext,
+                                  recommender=None,
+                                  params: Optional[Dict[str, Any]] = None,
+                                  ) -> Generator[Any, None, AnalysisResult]:
+    """:func:`run_analysis_step2_discovery`, one assessed action at a time.
+
+    Yields an ``AssessedAction`` (``utils/reassessment.py``) per prioritised
+    action, in the order the model returned them, then returns the same
+    :class:`AnalysisResult`. The scores of the other candidates and the
+    combined pairs only come with that result. ``assessment_time`` leaves out
+    what the caller does between two actions.
+    """
+    from expert_op4grid_recommender.utils.reassessment import iter_reassess_prioritized_actions
+
+    output, prediction_time = _predict_actions(context, recommender, params)
+    steps = iter_reassess_prioritized_actions(output.prioritized_actions, context)
+    assessment_time = 0.0
+    while True:
+        _t_assess = time.time()
+        try:
+            assessed = next(steps)
+        except StopIteration as end:
+            detailed_actions, pre_existing_info = end.value
+            assessment_time += time.time() - _t_assess
+            break
+        assessment_time += time.time() - _t_assess
+        yield assessed
+    return _discovery_result(
+        context, output, detailed_actions, pre_existing_info,
+        prediction_time, assessment_time,
+    )
+
+
+def _predict_actions(context: AnalysisContext, recommender,
+                     params: Optional[Dict[str, Any]]) -> Tuple[Any, float]:
+    """The model's output on ``context``, and the time ``recommend()`` took."""
     from expert_op4grid_recommender.models.expert import ExpertRecommender
     from expert_op4grid_recommender.models._expert_discovery import (
         _run_expert_action_filter,
     )
-    from expert_op4grid_recommender.utils.reassessment import (
-        build_recommender_inputs,
-        compute_combined_pairs,
-        propagate_non_convergence_to_scores,
-        reassess_prioritized_actions,
-    )
+    from expert_op4grid_recommender.utils.reassessment import build_recommender_inputs
 
     if recommender is None:
         recommender = ExpertRecommender()
@@ -735,17 +780,25 @@ def run_analysis_step2_discovery(context: AnalysisContext,
     inputs = build_recommender_inputs(context)
     _t_predict = time.time()
     output = recommender.recommend(inputs, params)
-    prediction_time = time.time() - _t_predict
+    return output, time.time() - _t_predict
 
-    _t_assess = time.time()
-    detailed_actions, pre_existing_info = reassess_prioritized_actions(
-        output.prioritized_actions, context
+
+def _discovery_result(context: AnalysisContext, output: Any,
+                      detailed_actions: Dict[str, Any], pre_existing_info: List[dict],
+                      prediction_time: float, assessment_time: float) -> AnalysisResult:
+    """The step-2 result once every action is assessed, combined pairs
+    included (their time counts as assessment)."""
+    from expert_op4grid_recommender.utils.reassessment import (
+        compute_combined_pairs,
+        propagate_non_convergence_to_scores,
     )
+
+    _t_pairs = time.time()
     action_scores = propagate_non_convergence_to_scores(
         detailed_actions, output.action_scores
     )
     combined_actions = compute_combined_pairs(detailed_actions, context)
-    assessment_time = time.time() - _t_assess
+    assessment_time += time.time() - _t_pairs
 
     return AnalysisResult(
         lines_overloaded_names=context.lines_overloaded_names,

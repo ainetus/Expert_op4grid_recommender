@@ -98,7 +98,7 @@ class ActionRuleValidator:
         """
         try:
             nm = obs._network_manager
-            switches_df = nm.network.get_switches()
+            switches_df = nm.network.get_switches(attributes=["open"])
             return switches_df["open"].to_dict()
         except (AttributeError, KeyError):
             return None
