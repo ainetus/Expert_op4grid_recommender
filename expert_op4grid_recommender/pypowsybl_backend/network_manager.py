@@ -125,6 +125,10 @@ class NetworkManager:
     
     def _cache_element_info(self):
         """Cache element information for fast access."""
+        # Read on first need (see the properties of the same names)
+        self._cached_switch_ids = None
+        self._cached_line_voltage_levels = None
+
         # Lines (AC lines + transformers) - cache the DataFrames for reuse
         self._cached_lines_df = self.network.get_lines()
         self._cached_trafos_df = self.network.get_2_windings_transformers()
@@ -323,6 +327,27 @@ class NetworkManager:
         """Get pre-computed thermal limits for all lines."""
         return self._cached_thermal_limit_or.copy(), self._cached_thermal_limit_ex.copy()
     
+    @property
+    def switch_ids(self) -> frozenset:
+        """Ids of every switch, read once: a variant changes the state of the
+        switches, never their set."""
+        if self._cached_switch_ids is None:
+            self._cached_switch_ids = frozenset(self.network.get_switches(attributes=[]).index)
+        return self._cached_switch_ids
+
+    @property
+    def line_voltage_levels(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Voltage level ids at the origin and the extremity of each branch, in
+        ``name_line`` order. Read once: they are the same in every variant."""
+        if self._cached_line_voltage_levels is None:
+            ends = pd.concat([
+                df[['voltage_level1_id', 'voltage_level2_id']]
+                for df in (self._cached_lines_df, self._cached_trafos_df)
+            ]).reindex(self.name_line)
+            self._cached_line_voltage_levels = (
+                ends['voltage_level1_id'].values, ends['voltage_level2_id'].values)
+        return self._cached_line_voltage_levels
+
     @property
     def name_line(self) -> np.ndarray:
         """Array of line names (compatible with grid2op interface). Cached read-only (P4)."""
