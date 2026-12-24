@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -391,6 +391,16 @@ def _extract_overloaded_rho(
         return None
 
 
+class AssessedAction(NamedTuple):
+    """One prioritised action, simulated, while the others may still wait."""
+
+    action_id: str
+    card: SimulatedAction
+    #: How many actions are assessed so far, this one included, out of ``total``
+    done: int
+    total: int
+
+
 def reassess_prioritized_actions(
     prioritized_actions: Dict[str, Any],
     context: Dict[str, Any],
@@ -404,6 +414,27 @@ def reassess_prioritized_actions(
 
     Returns:
         ``(detailed_actions, pre_existing_info)``.
+    """
+    steps = iter_reassess_prioritized_actions(prioritized_actions, context)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
+def iter_reassess_prioritized_actions(
+    prioritized_actions: Dict[str, Any],
+    context: Dict[str, Any],
+) -> Generator[AssessedAction, None, Tuple[Dict[str, dict], List[dict]]]:
+    """:func:`reassess_prioritized_actions`, each action handed over once
+    simulated: yields an :class:`AssessedAction` per action, in the order of
+    ``prioritized_actions``, then returns the same
+    ``(detailed_actions, pre_existing_info)``.
+
+    The base variant is the working one at each yield, so the caller may read
+    the network between two actions. The parallel path simulates them all
+    before it yields the first.
     """
     backend = context["backend"]
     env = context["env"]
@@ -517,8 +548,8 @@ def reassess_prioritized_actions(
         cores, workers = _reassessment_worker_count(n_actions)
 
         # ``{action_id: (obs_simu_action, info_action)}`` — the raw simulation
-        # outputs, filled either in parallel (pypowsybl, each worker on its own
-        # network copy) or serially, then turned into cards in original order.
+        # outputs of the parallel path (pypowsybl, each worker on its own
+        # network copy); empty when the actions are simulated serially, below.
         sim_out: Dict[str, tuple] = {}
         used_workers = 1
         memory_note = ""
@@ -568,26 +599,18 @@ def reassess_prioritized_actions(
                 sim_out = {}
                 used_workers = 1
 
-        if not sim_out:
-            for action_id, action in action_items:
-                if is_pypowsybl:
-                    oa, _, _, info = obs_simu_defaut.simulate(
-                        action, time_step=current_timestep, keep_variant=True,
-                        fast_mode=actual_fast_mode,
-                    )
-                else:
-                    oa, _, _, info = obs.simulate(
-                        action + act_defaut + act_reco_maintenance,
-                        time_step=current_timestep,
-                    )
-                sim_out[action_id] = (oa, info)
-
-        detailed_actions: Dict[str, dict] = {}
-        for action_id, action in action_items:
-            obs_simu_action, info_action = sim_out[action_id]
-            detailed_actions[action_id] = _build_detail(
-                action_id, action, obs_simu_action, info_action,
-            )
+        def _simulate_one(action):
+            if is_pypowsybl:
+                oa, _, _, info = obs_simu_defaut.simulate(
+                    action, time_step=current_timestep, keep_variant=True,
+                    fast_mode=actual_fast_mode,
+                )
+            else:
+                oa, _, _, info = obs.simulate(
+                    action + act_defaut + act_reco_maintenance,
+                    time_step=current_timestep,
+                )
+            return oa, info
 
         # Surface how the reassessment was parallelised so callers can show it
         # in the reassessment-time tooltip.
@@ -598,10 +621,17 @@ def reassess_prioritized_actions(
             "n_actions": n_actions,
         }
         print(
-            f"[Reassessment] {n_actions} action(s) re-simulated on "
+            f"[Reassessment] {n_actions} action(s) to re-simulate on "
             f"{used_workers}/{cores} effective core(s) "
             f"({'parallel' if used_workers > 1 else 'serial'}{memory_note})."
         )
+
+        detailed_actions: Dict[str, dict] = {}
+        for done, (action_id, action) in enumerate(action_items, start=1):
+            obs_simu_action, info_action = sim_out[action_id] if sim_out else _simulate_one(action)
+            card = _build_detail(action_id, action, obs_simu_action, info_action)
+            detailed_actions[action_id] = card
+            yield AssessedAction(action_id, card, done, n_actions)
 
     pre_existing_info = [
         {"name": str(obs.name_line[i]), "rho_N": pre_existing_rho[i]}

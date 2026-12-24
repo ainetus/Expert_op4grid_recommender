@@ -35,6 +35,7 @@ from expert_op4grid_recommender.backends import (
 from expert_op4grid_recommender.pipeline import (
     AnalysisContext,
     AnalysisResult,
+    iter_analysis_step2_discovery,
     run_analysis,
     run_analysis_step1,
     run_analysis_step2,
@@ -94,6 +95,7 @@ __all__: List[Any] = [
     "run_analysis_step2",
     "run_analysis_step2_graph",
     "run_analysis_step2_discovery",
+    "iter_analysis_step2_discovery",
     "simulate_contingency_grid2op",
     "simulate_contingency_pypowsybl",
     "_run_expert_action_filter",

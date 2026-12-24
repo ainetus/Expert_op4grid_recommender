@@ -273,6 +273,8 @@ functions any model gets for free:
   simulates each returned action, computes rho-before / rho-after /
   `max_rho` / `is_rho_reduction` / non-convergence and packages the
   result in the legacy action-card schema.
+  `iter_reassess_prioritized_actions` does the same and yields each card
+  (`AssessedAction`) as soon as its action is simulated.
 - `propagate_non_convergence_to_scores(detailed_actions, action_scores)`
   — copies per-action `non_convergence` reasons into the per-category
   score table so the UI can flag them in context.
@@ -318,6 +320,14 @@ Flow:
 8. Return the legacy result dict shape: `lines_overloaded_names`,
    `prioritized_actions` (= detailed), `action_scores`,
    `pre_existing_overloads`, `combined_actions`.
+
+`iter_analysis_step2_discovery(context, recommender=None, params=None)` is the
+same step as a generator: it yields an `AssessedAction` (`action_id`, `card`,
+`done`, `total`) after each simulation of step 5, then **returns** the same
+result (`StopIteration.value`). Co-Study4Grid shows the cards with it while the
+others are still simulated. The network is on its base variant at each yield;
+`assessment_time` leaves out what the caller does there. With the parallel
+reassessment, the first card only comes once they are all simulated.
 
 This means: any caller that previously consumed
 `run_analysis_step2_discovery(context)` continues to work unchanged.

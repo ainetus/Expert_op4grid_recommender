@@ -182,6 +182,8 @@ expert_op4grid_recommender/
       there is no actionable overload (was a `(Optional, Optional)` tuple)
     - `run_analysis_step2_graph(context)` → builds the overflow graph
     - `run_analysis_step2_discovery(context)` → discovers, scores, prioritizes actions
+    - `iter_analysis_step2_discovery(context)` → the same as a generator: each
+      action as soon as it is assessed, then the same result as return value
   - The two-step split lets external callers (e.g. UI, notebooks) intervene between steps.
   - Returns an **`AnalysisResult`** (a dataclass with a dict-compatible view, so
     `result["prioritized_actions"]` / `result.get(...)` still work) carrying:
