@@ -561,8 +561,15 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.7` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8 highlights** (#142): a branch without a breaker is really opened
+> (`pypowsybl_backend/branch_switching.py`), and the actions are assessed in AC
+> when the overflow graph had to be built in DC — both change results, in those
+> cases only. `context["simulate_actions"]` lets the caller simulate the
+> prioritized actions itself: Co-Study4Grid does, in several processes. See
+> `docs/release-notes/v0.3.8.md`.
+>
 > **v0.3.7 highlights** (actions one by one, #141): `iter_analysis_step2_discovery`
 > yields an `AssessedAction` after each simulation, then returns the result of
 > `run_analysis_step2_discovery`; Co-Study4Grid shows the cards with it while the

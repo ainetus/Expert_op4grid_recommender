@@ -99,11 +99,15 @@ dataset, used to validate the maneuver module.
   session handoff: status, results, and next tasks.
 
 ## Release notes (`release-notes/`)
-Per-version notes (v0.2.2 → v0.3.7). The canonical, continuously updated
+Per-version notes (v0.2.2 → v0.3.8). The canonical, continuously updated
 history is [CHANGELOG.md](../CHANGELOG.md). Latest:
+[`release-notes/v0.3.8.md`](release-notes/v0.3.8.md) — **lines without a
+breaker, grids that diverge**: a branch is opened with the switches it has, the
+actions are assessed in AC when the graph is built in DC, and the caller can
+simulate the actions itself. Before it:
 [`release-notes/v0.3.7.md`](release-notes/v0.3.7.md) — **the actions one by
 one**: step 2 hands over each action as soon as it is assessed, and its
-simulation reads less. Before it:
+simulation reads less. Then:
 [`release-notes/v0.3.6.post1.md`](release-notes/v0.3.6.post1.md) — **the same
 overflow graph in half the time**: the state after the cut solved once, only the
 drawn part styled, the network file not parsed again; node splits scored without
