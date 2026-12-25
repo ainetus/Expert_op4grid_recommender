@@ -292,6 +292,13 @@ solved in DC (`USE_DC_LOAD_FLOW`, or the divergence fallback, both of which
 set `NetworkManager._default_dc`), base and cut are already consistent and
 the cut is solved once.
 
+**When the cut does not converge in AC**, `run_analysis_step2_graph` builds the
+graph in DC too, from an N-1 state solved in DC (`switch_to_dc`). Only the
+graph: it then puts the study back in its own mode
+(`reset_loadflow_mode_to_baseline`), even if the graph failed, and the context
+keeps the N and N-1 states of step 1. The actions are scored and assessed on
+those. A DC state has no current: every loading reads 0 in it.
+
 ### 3.9 The state after the cut, solved once (`SolvedCut`)
 
 Step 2 needs the state of the grid once the overloaded lines are open, on top

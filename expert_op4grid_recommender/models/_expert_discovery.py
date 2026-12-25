@@ -99,6 +99,20 @@ def _run_expert_action_filter(context: "AnalysisContext") -> None:
     context["filtered_candidate_actions"] = list(actions_unfiltered.keys())
 
 
+def _states_in_dc(context: "AnalysisContext") -> bool:
+    """Whether ``context`` holds DC states, on which no action can be assessed.
+
+    A graph built in DC does not say so on pypowsybl: the study is in AC again
+    after the fallback of ``run_analysis_step2_graph``, and never left it with
+    ``USE_DC_FOR_OVERFLOW_GRAPH``.
+    """
+    if not context["use_dc"]:
+        return False
+    if not context["is_pypowsybl"]:
+        return True
+    return context["obs_simu_defaut"]._network_manager._default_dc
+
+
 def _run_expert_discovery(context: "AnalysisContext", n_action_max: int = None
                           ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Path analysis + rule validation + AlphaDeesp pre-processing + expert discovery.
@@ -108,9 +122,10 @@ def _run_expert_discovery(context: "AnalysisContext", n_action_max: int = None
     feeds both the expert discoverer AND non-expert recommenders that
     request the filtered action set.
 
-    Side-effect: when the overflow graph was built in DC mode, switches
-    ``context["env"]`` and ``context["obs"]`` to fresh AC instances so
-    the downstream reassessment runs against the AC state.
+    Side-effect: when the states of the context are DC ones
+    (:func:`_states_in_dc`), switches ``context["env"]`` and
+    ``context["obs"]`` to fresh AC instances so the downstream reassessment
+    runs against the AC state.
 
     Returns ``(prioritized_actions, action_scores)`` from the underlying
     :class:`ActionDiscoverer`.
@@ -157,6 +172,7 @@ def _run_expert_discovery(context: "AnalysisContext", n_action_max: int = None
 
     if use_dc:
         print("Warning: you have used the DC load flow, so results are more approximate")
+    if _states_in_dc(context):
         env, obs, path_chronic = backend.get_env_first_obs(
             config.ENV_FOLDER, config.ENV_NAME, config.USE_EVALUATION_CONFIG,
             analysis_date, is_DC=False,

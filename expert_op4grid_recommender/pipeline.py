@@ -567,10 +567,29 @@ def _detect_structural_antennas(g_overflow, g_distribution_graph, obs_simu_defau
 
 
 def run_analysis_step2_graph(context: AnalysisContext) -> AnalysisContext:
-    """Second part of the expert system analysis, focusing on graph generation and visualization."""
+    """Second part of the expert system analysis, focusing on graph generation and visualization.
+
+    When the grid does not converge once the overloads are cut, the graph is
+    built in DC (``use_dc``). Only the graph: a pypowsybl study is then put back
+    in its own mode, and the context keeps the N and N-1 states it came with —
+    the ones the actions are compared to. A DC state has no current, so every
+    loading in it reads 0.
+    """
     if context.get("antenna_mode"):
         return _run_antenna_step2_graph(context)
 
+    study = {name: context[name] for name in ("env", "obs", "obs_simu_defaut")}
+    try:
+        return _run_overflow_step2_graph(context)
+    finally:
+        env = study["env"]
+        if context.is_pypowsybl and getattr(env, "_dc_escalation_pending", False):
+            env.reset_loadflow_mode_to_baseline(config.USE_DC_LOAD_FLOW)
+            context.update(study)
+
+
+def _run_overflow_step2_graph(context: AnalysisContext) -> AnalysisContext:
+    """Overflow graph, structural antennas and picture of ``context``'s N-1 state."""
     backend = context.backend
     env = context.env
     obs = context.obs
