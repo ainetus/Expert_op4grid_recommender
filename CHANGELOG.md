@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8.post1] - 2026-12-25
+
+One fix on top of `0.3.8`, with no breaking API change. It changes the results
+only when both ends of a transformer are on one node. Works with expertop4grid
+0.3.5 and later (floor unchanged). See `docs/release-notes/v0.3.8.post1.md`.
+
+### Fixed
+
+- **A phase shifter short-circuited by a coupler no longer reads 0 %** (pypowsybl
+  backend). Closing the coupler it is in parallel with puts both its ends on one
+  node. OpenLoadFlow leaves it out then, and gives it no flow: the action seemed
+  to relieve it. Its phase shift drives a current around the loop, which is now
+  computed after each load flow (`pypowsybl_backend/loop_flows.py`).
+  - On the case that showed it, the phase shifter goes from 109 % of its limit
+    before the action to 203 % after it, not to 0 %.
+  - A transformer that only has a ratio is concerned too, and so are the pairs of
+    actions that include such a merge.
+  - No other flow changes. What the loop consumes is not returned to the load
+    flow. The loading of the transformer is right within 0.4 point up to its
+    limit, and at most 5 % too high up to three times it; the branches next to it
+    can be off by 2 points in the first case, 30 in the second.
+
 ## [0.3.8] - 2026-12-25
 
 A release on top of `0.3.7` with no breaking API change. Two fixes change the

@@ -562,8 +562,13 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.8` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8.post1` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8.post1 highlights**: a phase shifter short-circuited by a coupler shows
+> the current of its loop instead of 0 % (`pypowsybl_backend/loop_flows.py`, run
+> after each load flow). It only changes the states where both ends of a
+> transformer are on one node. See `docs/release-notes/v0.3.8.post1.md`.
+>
 > **v0.3.8 highlights** (#142): a branch without a breaker is really opened
 > (`pypowsybl_backend/branch_switching.py`), and the actions are assessed in AC
 > when the overflow graph had to be built in DC — both change results, in those
