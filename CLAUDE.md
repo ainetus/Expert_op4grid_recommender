@@ -135,6 +135,7 @@ expert_op4grid_recommender/
 │   ├── network_manager.py     # Network loading, variants, load flow, caches
 │   ├── observation.py         # Grid2op-compatible observation
 │   ├── action_space.py        # Action creation (topology, switching)
+│   ├── branch_switching.py    # Open / close a branch with the switches it has
 │   ├── topology.py            # Topology vector management (legacy; unused by pipeline)
 │   └── overflow_analysis.py   # Overflow graph without alphaDeesp
 │
@@ -191,6 +192,7 @@ expert_op4grid_recommender/
     - `"prioritized_actions"`: `{action_id: {action, description_unitaire, rho_before, rho_after, max_rho, max_rho_line, is_rho_reduction, observation, ...}}`
     - `"action_scores"`: per-type scoring dict (see Data Structures below)
     - `"reassessment_parallelism"`: `{parallel, workers, cores_available, n_actions}` — how the per-action reassessment was parallelised (v0.2.6+)
+    - `"simulate_actions"`: set by the caller, simulates the prioritized actions in place of the reassessment (`utils/reassessment.py::SimulateActions`)
     - `"structural_antennas"`: list of dicts — antennas hanging off either side of the constrained path (upstream / downstream evacuation antennas…), typed by step 2; their generators also become curtailment / redispatch candidates through `EVACUATION_ANTENNA_LEVERS` (on by default) (see `docs/recommender/evacuation_antennas.md`)
     - `"prediction_time"` / `"assessment_time"`: per-stage execution times
     - Superposition theorem fields (`virtual_flows`, `delta_theta`, etc.) when available
@@ -559,8 +561,15 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.7` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8 highlights** (#142): a branch without a breaker is really opened
+> (`pypowsybl_backend/branch_switching.py`), and the actions are assessed in AC
+> when the overflow graph had to be built in DC — both change results, in those
+> cases only. `context["simulate_actions"]` lets the caller simulate the
+> prioritized actions itself: Co-Study4Grid does, in several processes. See
+> `docs/release-notes/v0.3.8.md`.
+>
 > **v0.3.7 highlights** (actions one by one, #141): `iter_analysis_step2_discovery`
 > yields an `AssessedAction` after each simulation, then returns the result of
 > `run_analysis_step2_discovery`; Co-Study4Grid shows the cards with it while the

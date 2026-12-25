@@ -36,7 +36,7 @@ Usage Example:
 """
 
 from .network_manager import NetworkManager
-from .observation import PypowsyblObservation, PypowsyblAction
+from .observation import PypowsyblObservation, PypowsyblAction, SolvedElsewhere
 from .action_space import ActionSpace, LineStatusAction, BusAction
 from .simulation_env import SimulationEnvironment, make_simulation_env
 from .topology import TopologyManager
@@ -52,6 +52,7 @@ __all__ = [
     'NetworkManager',
     'SimulationEnvironment',
     'PypowsyblObservation',
+    'SolvedElsewhere',
     'PypowsyblAction',
     'ActionSpace',
     'TopologyManager',

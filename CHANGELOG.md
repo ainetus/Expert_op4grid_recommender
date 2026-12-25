@@ -9,6 +9,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-25
+
+A release on top of `0.3.7` with no breaking API change. Two fixes change the
+results, only for the branches without a breaker and for the grids that do not
+converge once the overloads are cut. The caller can also simulate the
+prioritized actions itself, with the same results. Works with expertop4grid
+0.3.5 and later (floor unchanged). See `docs/release-notes/v0.3.8.md`.
+
+### Added
+
+- **The caller can simulate the prioritized actions itself**, several at once
+  in other processes for instance: `context["simulate_actions"]`, a generator
+  called with the actions, the N-1 observation they start from and the function
+  that simulates one here (`utils.reassessment.SimulateActions`). Unset, nothing
+  changes. What it takes (pypowsybl backend):
+  - an action can be pickled;
+  - `obs.solved_state()` gives the state an observation holds, without the
+    network, and `SolvedElsewhere(start, action, state)` reads it back. The
+    variant is solved on this network only when something needs it.
+
+### Fixed
+
+- **A branch without a breaker is really opened** (pypowsybl backend).
+  pypowsybl only operates breakers, and none marked fictitious since its 1.16.
+  A line between two disconnectors or load break switches stayed in service
+  after its opening, without a message: a `disco_…` action, a contingency or
+  the cut of the overflow graph had no effect. The switches next to the branch
+  are now operated (`pypowsybl_backend/branch_switching.py`), and a branch that
+  has none is reported.
+  - On a detailed 400/225 kV grid, 136 of the 2,339 branches in service could
+    not be opened (5 before pypowsybl 1.16).
+  - A branch with a breaker is opened as before, by the same switches.
+- **A reconnection closes both ends**, including one held open by a
+  disconnector or a load break switch: the line stayed open there, without
+  flow. It closes the way to a busbar with the fewest switches to operate.
+- **The actions are assessed in AC when the graph is built in DC** (pypowsybl
+  backend). When the grid does not converge once the overloads are cut, the
+  graph is built in DC. The study stayed in DC after it, without any current,
+  so every loading read 0. The study is now back in AC after the graph, with
+  the N and N-1 states of step 1. On two 400/225 kV grids, this is one
+  contingency out of ten. For those:
+  - the graph does not change;
+  - load shedding, curtailment and redispatching are proposed again;
+  - the disconnections are ranked with the loading of the overload;
+  - an action simulated after the analysis no longer shows 0 %;
+  - the network is no longer read from its file a second time, nor with
+    `USE_DC_FOR_OVERFLOW_GRAPH`.
+
 ## [0.3.7] - 2026-12-24
 
 A release on top of `0.3.6.post1` with no breaking API change: step 2 can hand

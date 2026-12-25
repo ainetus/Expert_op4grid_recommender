@@ -37,7 +37,13 @@ class PypowsyblObservation:
     """
 
     _kept_variant_counter = 0
-    
+
+    #: What an observation takes from the network, the same in every variant.
+    _SAME_IN_EVERY_VARIANT = ('_network_manager', '_action_space', '_thermal_limits',
+                              '_limit_or', '_limit_ex')
+    #: The attributes that are not the state of the variant (:meth:`solved_state`).
+    _NOT_THE_STATE = (*_SAME_IN_EVERY_VARIANT, '_variant_id')
+
     def __init__(self, 
                  network_manager: 'NetworkManager',
                  action_space: 'ActionSpace',
@@ -829,6 +835,14 @@ class PypowsyblObservation:
                 # Transient variant — drop it immediately.
                 nm.remove_variant(variant_id)
 
+    def solved_state(self) -> Dict[str, Any]:
+        """The state of the variant: plain arrays and numbers, without the network.
+
+        They can be sent to another process, where :class:`SolvedElsewhere`
+        reads them.
+        """
+        return {name: value for name, value in vars(self).items() if name not in self._NOT_THE_STATE}
+
     def __add__(self, action: 'PypowsyblAction') -> 'PypowsyblObservation':
         """
         Support obs + action syntax (returns observation with action applied).
@@ -837,6 +851,58 @@ class PypowsyblObservation:
         without actually modifying the network.
         """
         return ObservationWithTopologyOverride(self, action)
+
+
+class SolvedElsewhere(PypowsyblObservation):
+    """
+    The state after an action, solved on another copy of the network.
+
+    It reads like the observation ``start.simulate(action, keep_variant=True)``
+    returns, for a load flow that ran in another process from the same state.
+    The variant on this network is only solved when something asks for it
+    (``_variant_id``): a diagram of the state does, the card of the action
+    does not.
+    """
+
+    _NOT_THE_STATE = (*PypowsyblObservation._NOT_THE_STATE,
+                      '_start', '_action', '_fast_mode', '_variant_here')
+
+    def __init__(self, start: 'PypowsyblObservation', action: 'PypowsyblAction',
+                 state: Dict[str, Any], fast_mode: bool = True):
+        """
+        Args:
+            start: The observation of this network the action starts from
+            action: The action that was simulated
+            state: The :meth:`solved_state` of the observation after it
+            fast_mode: The load-flow mode it was simulated in
+        """
+        # Not super().__init__, which reads the state from the network
+        for name in self._SAME_IN_EVERY_VARIANT:
+            setattr(self, name, getattr(start, name))
+        vars(self).update(state)
+        self._start = start
+        self._action = action
+        self._fast_mode = fast_mode
+        self._variant_here: Optional[str] = None
+
+    @property
+    def has_variant(self) -> bool:
+        """Whether the variant is already solved on this network."""
+        return self._variant_here is not None
+
+    @property
+    def _variant_id(self) -> str:
+        if self._variant_here is None:
+            nm = self._network_manager
+            working = nm.network.get_working_variant_id()
+            obs, _, _, _ = self._start.simulate(self._action, keep_variant=True, fast_mode=self._fast_mode)
+            nm.set_working_variant(working)  # simulate leaves the network on its base variant
+            self._variant_here = obs._variant_id
+        return self._variant_here
+
+    @_variant_id.setter
+    def _variant_id(self, variant_id: Optional[str]):
+        self._variant_here = variant_id
 
 
 class ObservationWithTopologyOverride(PypowsyblObservation):
