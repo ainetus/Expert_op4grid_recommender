@@ -192,6 +192,7 @@ expert_op4grid_recommender/
     - `"prioritized_actions"`: `{action_id: {action, description_unitaire, rho_before, rho_after, max_rho, max_rho_line, is_rho_reduction, observation, ...}}`
     - `"action_scores"`: per-type scoring dict (see Data Structures below)
     - `"reassessment_parallelism"`: `{parallel, workers, cores_available, n_actions}` — how the per-action reassessment was parallelised (v0.2.6+)
+    - `"simulate_actions"`: set by the caller, simulates the prioritized actions in place of the reassessment (`utils/reassessment.py::SimulateActions`)
     - `"structural_antennas"`: list of dicts — antennas hanging off either side of the constrained path (upstream / downstream evacuation antennas…), typed by step 2; their generators also become curtailment / redispatch candidates through `EVACUATION_ANTENNA_LEVERS` (on by default) (see `docs/recommender/evacuation_antennas.md`)
     - `"prediction_time"` / `"assessment_time"`: per-stage execution times
     - Superposition theorem fields (`virtual_flows`, `delta_theta`, etc.) when available

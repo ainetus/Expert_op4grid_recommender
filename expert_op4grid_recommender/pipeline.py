@@ -134,6 +134,11 @@ class AnalysisContext(DictCompatMixin):
     filtered_candidate_actions: Optional[List[str]] = None
     reassessment_parallelism: Any = None
 
+    # --- set by the caller, before the discovery ----------------------------
+    # Who simulates the prioritised actions, instead of the reassessment: see
+    # ``utils.reassessment.SimulateActions``.
+    simulate_actions: Any = None
+
 
 @dataclass(eq=False, repr=False)
 class AnalysisResult(DictCompatMixin):

@@ -552,6 +552,28 @@ wrong currents. The design becomes possible if pypowsybl keeps its isolate
 thread attached for the life of a Python thread, or takes a variant id on its
 getters and updaters (tracked in marota/Expert_op4grid_recommender#8).
 
+**Other processes.** Load flows run in separate processes do not share a Java
+heap, whose garbage collection stops every thread of a process: they slow one
+another down much less than threads do. The library starts none, but lets the
+application simulate the actions its own way. `context["simulate_actions"]`, set
+before the discovery, is a generator called with `(actions, simulate_here, start,
+fast_mode)`; it yields `(observation, info)` for each action, in their order
+(`SimulateActions` in `utils/reassessment.py`). The parallel path above is then
+left aside. Three pieces make it possible to simulate elsewhere:
+
+- An action can be pickled.
+- `obs.solved_state()` gives the arrays an observation holds, without the
+  network.
+- `SolvedElsewhere(start, action, state)` rebuilds the observation beside the
+  main network. Its variant is only solved there, from `start`, when
+  `_variant_id` is read: an action's card does not need it, its diagram does.
+
+The results are the same to the last bit provided the other process reached the
+N-1 state by the same steps — network loaded, N load flow, contingency load
+flow —, since the load flow of an action starts from that state. A copy through
+the binary buffer is not enough: on the small test grid, it moves the last
+digit of some loadings.
+
 ## 7. Thermal limits & overload calculation
 
 ### 7.1 Sources

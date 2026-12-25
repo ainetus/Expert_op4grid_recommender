@@ -21,7 +21,8 @@ from __future__ import annotations
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, Generator, List, NamedTuple, Optional, Tuple
+from contextlib import closing
+from typing import Any, Callable, Dict, Generator, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -391,6 +392,19 @@ def _extract_overloaded_rho(
         return None
 
 
+#: ``context["simulate_actions"]``: a caller that can simulate several actions
+#: at once — a server whose other processes hold the same study — takes the
+#: simulations over. Called with ``(actions, simulate_here, start, fast_mode)``:
+#: the ``[(action id, action)]`` to simulate, the function that simulates one on
+#: this network, the N-1 observation they start from and the load-flow mode. It
+#: yields ``(observation, info)``, what ``start.simulate`` gives, for each of
+#: ``actions`` in their order; it is closed when the reassessment ends early.
+SimulateActions = Callable[
+    [List[Tuple[str, Any]], Callable[[Any], Tuple[Any, dict]], Any, bool],
+    Generator[Tuple[Any, dict], None, None],
+]
+
+
 class AssessedAction(NamedTuple):
     """One prioritised action, simulated, while the others may still wait."""
 
@@ -554,7 +568,10 @@ def iter_reassess_prioritized_actions(
         used_workers = 1
         memory_note = ""
 
-        if _should_parallelize_reassessment(is_pypowsybl, workers, n_actions):
+        simulate_actions: Optional[SimulateActions] = (
+            context.get("simulate_actions") if is_pypowsybl else None)
+
+        if simulate_actions is None and _should_parallelize_reassessment(is_pypowsybl, workers, n_actions):
             try:
                 main_nm = obs_simu_defaut._network_manager
                 # Capture the N-1 baseline (contingency + maintenance) variant so
@@ -620,18 +637,24 @@ def iter_reassess_prioritized_actions(
             "cores_available": cores,
             "n_actions": n_actions,
         }
-        print(
-            f"[Reassessment] {n_actions} action(s) to re-simulate on "
-            f"{used_workers}/{cores} effective core(s) "
-            f"({'parallel' if used_workers > 1 else 'serial'}{memory_note})."
-        )
+        if simulate_actions is None:
+            print(
+                f"[Reassessment] {n_actions} action(s) to re-simulate on "
+                f"{used_workers}/{cores} effective core(s) "
+                f"({'parallel' if used_workers > 1 else 'serial'}{memory_note})."
+            )
+            simulations = (sim_out[action_id] if sim_out else _simulate_one(action)
+                           for action_id, action in action_items)
+        else:
+            simulations = simulate_actions(action_items, _simulate_one, obs_simu_defaut, actual_fast_mode)
 
         detailed_actions: Dict[str, dict] = {}
-        for done, (action_id, action) in enumerate(action_items, start=1):
-            obs_simu_action, info_action = sim_out[action_id] if sim_out else _simulate_one(action)
-            card = _build_detail(action_id, action, obs_simu_action, info_action)
-            detailed_actions[action_id] = card
-            yield AssessedAction(action_id, card, done, n_actions)
+        with closing(simulations):
+            for done, ((action_id, action), (obs_simu_action, info_action)) in enumerate(
+                    zip(action_items, simulations, strict=True), start=1):
+                card = _build_detail(action_id, action, obs_simu_action, info_action)
+                detailed_actions[action_id] = card
+                yield AssessedAction(action_id, card, done, n_actions)
 
     pre_existing_info = [
         {"name": str(obs.name_line[i]), "rho_N": pre_existing_rho[i]}

@@ -24,12 +24,11 @@ class PhaseShifterAction(PypowsyblAction):
         """
         super().__init__()
         self.pst_tap = pst_tap
+        self._modifications.append(self._apply_pst_changes)
 
-        def apply_pst_changes(nm: 'NetworkManager'):
-            for pst_id, tap in self.pst_tap.items():
-                nm.update_pst_tap_step(pst_id, tap)
-
-        self._modifications.append(apply_pst_changes)
+    def _apply_pst_changes(self, nm: 'NetworkManager'):
+        for pst_id, tap in self.pst_tap.items():
+            nm.update_pst_tap_step(pst_id, tap)
 
 
 class LineStatusAction(PypowsyblAction):
@@ -43,15 +42,14 @@ class LineStatusAction(PypowsyblAction):
         """
         super().__init__()
         self.line_changes = line_changes
-        
-        def apply_line_changes(nm: 'NetworkManager'):
-            for line_name, status in self.line_changes:
-                if status == -1:
-                    nm.disconnect_line(line_name)
-                elif status == 1:
-                    nm.reconnect_line(line_name)
-        
-        self._modifications.append(apply_line_changes)
+        self._modifications.append(self._apply_line_changes)
+
+    def _apply_line_changes(self, nm: 'NetworkManager'):
+        for line_name, status in self.line_changes:
+            if status == -1:
+                nm.disconnect_line(line_name)
+            elif status == 1:
+                nm.reconnect_line(line_name)
 
 
 def resolve_switch_id(sid: str, switch_ids) -> Optional[str]:
@@ -78,38 +76,37 @@ class SwitchAction(PypowsyblAction):
         """
         super().__init__()
         self.switch_states = switch_states
-        
-        def apply_switch_changes(nm: 'NetworkManager'):
-            net = nm.network
+        self._modifications.append(self._apply_switch_changes)
 
-            # The set of switches is variant-invariant — only their `open` column
-            # changes — so the network manager reads it once for all actions
-            # (a full ~85k-row table was fetched here at every apply).
-            switch_ids = nm.switch_ids
+    def _apply_switch_changes(self, nm: 'NetworkManager'):
+        net = nm.network
 
-            to_open = []
-            to_close = []
-            for sid, is_open in self.switch_states.items():
-                actual_sid = resolve_switch_id(sid, switch_ids)
-                if actual_sid:
-                    if is_open: to_open.append(actual_sid)
-                    else: to_close.append(actual_sid)
-                else:
-                    print(f"Warning: Switch ID {sid} not found in network (even with prefix stripping)")
-            
-            if to_open:
-                try:
-                    net.update_switches(id=to_open, open=[True] * len(to_open))
-                except Exception as e:
-                    print(f"Warning: Batch open switches failed: {e}")
-            
-            if to_close:
-                try:
-                    net.update_switches(id=to_close, open=[False] * len(to_close))
-                except Exception as e:
-                    print(f"Warning: Batch close switches failed: {e}")
+        # The set of switches is variant-invariant — only their `open` column
+        # changes — so the network manager reads it once for all actions
+        # (a full ~85k-row table was fetched here at every apply).
+        switch_ids = nm.switch_ids
+
+        to_open = []
+        to_close = []
+        for sid, is_open in self.switch_states.items():
+            actual_sid = resolve_switch_id(sid, switch_ids)
+            if actual_sid:
+                if is_open: to_open.append(actual_sid)
+                else: to_close.append(actual_sid)
+            else:
+                print(f"Warning: Switch ID {sid} not found in network (even with prefix stripping)")
         
-        self._modifications.append(apply_switch_changes)
+        if to_open:
+            try:
+                net.update_switches(id=to_open, open=[True] * len(to_open))
+            except Exception as e:
+                print(f"Warning: Batch open switches failed: {e}")
+        
+        if to_close:
+            try:
+                net.update_switches(id=to_close, open=[False] * len(to_close))
+            except Exception as e:
+                print(f"Warning: Batch close switches failed: {e}")
 
 
 class BusAction(PypowsyblAction):
@@ -140,96 +137,95 @@ class BusAction(PypowsyblAction):
         self.loads_bus = loads_bus or {}
         self.gens_bus = gens_bus or {}
         self.substations = substations or {}
-        
-        def apply_bus_changes(nm: 'NetworkManager'):
-            net = nm.network
-            
-            # Use cached sets from NetworkManager for O(1) membership tests
-            lines_set = nm._lines_set
-            trafos_set = nm._trafos_set
-            
-            # 1. Batch line/trafo origin changes (simple connected/disconnected)
-            lines_or_disco = [lid for lid, bus in self.lines_or_bus.items() if bus == -1 and lid in lines_set]
-            trafos_or_disco = [lid for lid, bus in self.lines_or_bus.items() if bus == -1 and lid in trafos_set]
-            lines_or_reco = [lid for lid, bus in self.lines_or_bus.items() if bus >= 1 and lid in lines_set]
-            trafos_or_reco = [lid for lid, bus in self.lines_or_bus.items() if bus >= 1 and lid in trafos_set]
-            
-            if lines_or_disco: net.update_lines(id=lines_or_disco, connected1=[False] * len(lines_or_disco))
-            if trafos_or_disco: net.update_2_windings_transformers(id=trafos_or_disco, connected1=[False] * len(trafos_or_disco))
-            if lines_or_reco: net.update_lines(id=lines_or_reco, connected1=[True] * len(lines_or_reco))
-            if trafos_or_reco: net.update_2_windings_transformers(id=trafos_or_reco, connected1=[True] * len(trafos_or_reco))
-            
-            # 2. Batch line/trafo extremity changes
-            lines_ex_disco = [lid for lid, bus in self.lines_ex_bus.items() if bus == -1 and lid in lines_set]
-            trafos_ex_disco = [lid for lid, bus in self.lines_ex_bus.items() if bus == -1 and lid in trafos_set]
-            lines_ex_reco = [lid for lid, bus in self.lines_ex_bus.items() if bus >= 1 and lid in lines_set]
-            trafos_ex_reco = [lid for lid, bus in self.lines_ex_bus.items() if bus >= 1 and lid in trafos_set]
-            
-            if lines_ex_disco: net.update_lines(id=lines_ex_disco, connected2=[False] * len(lines_ex_disco))
-            if trafos_ex_disco: net.update_2_windings_transformers(id=trafos_ex_disco, connected2=[False] * len(trafos_ex_disco))
-            if lines_ex_reco: net.update_lines(id=lines_ex_reco, connected2=[True] * len(lines_ex_reco))
-            if trafos_ex_reco: net.update_2_windings_transformers(id=trafos_ex_reco, connected2=[True] * len(trafos_ex_reco))
-
-            # The same order at both ends takes a branch out of service, or puts it
-            # back: pypowsybl alone does nothing at an end without a breaker.
-            for lid, bus_or in self.lines_or_bus.items():
-                bus_ex = self.lines_ex_bus.get(lid, 0)
-                if bus_or == bus_ex == -1:
-                    nm.disconnect_line(lid)
-                elif bus_or >= 1 and bus_ex >= 1:
-                    nm.reconnect_line(lid)
-            
-            # 3. Batch load/generator changes
-            loads_disco = [lid for lid, bus in self.loads_bus.items() if bus == -1]
-            loads_reco = [lid for lid, bus in self.loads_bus.items() if bus >= 1]
-            if loads_disco: net.update_loads(id=loads_disco, connected=[False] * len(loads_disco))
-            if loads_reco: net.update_loads(id=loads_reco, connected=[True] * len(loads_reco))
-            
-            gens_disco = [lid for lid, bus in self.gens_bus.items() if bus == -1]
-            gens_reco = [lid for lid, bus in self.gens_bus.items() if bus >= 1]
-            if gens_disco: net.update_generators(id=gens_disco, connected=[False] * len(gens_disco))
-            if gens_reco: net.update_generators(id=gens_reco, connected=[True] * len(gens_reco))
-
-            # 4. Handle full substation topology changes (Grid2Op substations_id / topo_vector)
-            # This implements node merging/splitting via coupler manipulation
-            # Note: Selector switch toggling is NOT needed for pypowsybl for these experto actions.
-            if self.substations:
-                all_switches = net.get_switches(attributes=['name', 'voltage_level_id'])
-                for sub_id, topo_vector in self.substations.items():
-                    try:
-                        if sub_id < 0 or sub_id >= len(nm.name_sub):
-                            print(f"Warning: Substation ID {sub_id} out of range (max {len(nm.name_sub)-1})")
-                            continue
-                            
-                        sub_name = nm.name_sub[sub_id]
-                        
-                        # Determine if this is a merge (all connected elements on same bus)
-                        connected_buses = set(b for b in topo_vector if b >= 1)
-                        is_merge = len(connected_buses) <= 1
-        
-                        # Filter switches for this substation
-                        sub_switches = all_switches[all_switches['voltage_level_id'] == sub_name]
-                        
-                        # Update Coupler switches (COUPL or TRO in name)
-                        # For a merge, these should be CLOSED. For a split, OPENED.
-                        coupler_ids = []
-                        for sw_id, row in sub_switches.iterrows():
-                            sw_name = row['name'] if 'name' in row and pd.notna(row['name']) and row['name'] != "" else sw_id
-                            sw_name = str(sw_name).upper()
-                            if 'COUPL' in sw_name or 'TRO' in sw_name:
-                                coupler_ids.append(sw_id)
-                        
-                        if coupler_ids:
-                            try:
-                                # Grid2Op 'merge' means couplers are closed (open=False)
-                                net.update_switches(id=coupler_ids, open=[not is_merge] * len(coupler_ids))
-                            except Exception as e:
-                                print(f"Warning: Coupler update failed for {sub_name}: {e}")
-                    except Exception as e:
-                        print(f"Warning: Failed to apply substation topology changes for ID {sub_id}: {e}")
-
         if apply_to_network:
-            self._modifications.append(apply_bus_changes)
+            self._modifications.append(self._apply_bus_changes)
+
+    def _apply_bus_changes(self, nm: 'NetworkManager'):
+        net = nm.network
+        
+        # Use cached sets from NetworkManager for O(1) membership tests
+        lines_set = nm._lines_set
+        trafos_set = nm._trafos_set
+        
+        # 1. Batch line/trafo origin changes (simple connected/disconnected)
+        lines_or_disco = [lid for lid, bus in self.lines_or_bus.items() if bus == -1 and lid in lines_set]
+        trafos_or_disco = [lid for lid, bus in self.lines_or_bus.items() if bus == -1 and lid in trafos_set]
+        lines_or_reco = [lid for lid, bus in self.lines_or_bus.items() if bus >= 1 and lid in lines_set]
+        trafos_or_reco = [lid for lid, bus in self.lines_or_bus.items() if bus >= 1 and lid in trafos_set]
+        
+        if lines_or_disco: net.update_lines(id=lines_or_disco, connected1=[False] * len(lines_or_disco))
+        if trafos_or_disco: net.update_2_windings_transformers(id=trafos_or_disco, connected1=[False] * len(trafos_or_disco))
+        if lines_or_reco: net.update_lines(id=lines_or_reco, connected1=[True] * len(lines_or_reco))
+        if trafos_or_reco: net.update_2_windings_transformers(id=trafos_or_reco, connected1=[True] * len(trafos_or_reco))
+        
+        # 2. Batch line/trafo extremity changes
+        lines_ex_disco = [lid for lid, bus in self.lines_ex_bus.items() if bus == -1 and lid in lines_set]
+        trafos_ex_disco = [lid for lid, bus in self.lines_ex_bus.items() if bus == -1 and lid in trafos_set]
+        lines_ex_reco = [lid for lid, bus in self.lines_ex_bus.items() if bus >= 1 and lid in lines_set]
+        trafos_ex_reco = [lid for lid, bus in self.lines_ex_bus.items() if bus >= 1 and lid in trafos_set]
+        
+        if lines_ex_disco: net.update_lines(id=lines_ex_disco, connected2=[False] * len(lines_ex_disco))
+        if trafos_ex_disco: net.update_2_windings_transformers(id=trafos_ex_disco, connected2=[False] * len(trafos_ex_disco))
+        if lines_ex_reco: net.update_lines(id=lines_ex_reco, connected2=[True] * len(lines_ex_reco))
+        if trafos_ex_reco: net.update_2_windings_transformers(id=trafos_ex_reco, connected2=[True] * len(trafos_ex_reco))
+
+        # The same order at both ends takes a branch out of service, or puts it
+        # back: pypowsybl alone does nothing at an end without a breaker.
+        for lid, bus_or in self.lines_or_bus.items():
+            bus_ex = self.lines_ex_bus.get(lid, 0)
+            if bus_or == bus_ex == -1:
+                nm.disconnect_line(lid)
+            elif bus_or >= 1 and bus_ex >= 1:
+                nm.reconnect_line(lid)
+
+        # 3. Batch load/generator changes
+        loads_disco = [lid for lid, bus in self.loads_bus.items() if bus == -1]
+        loads_reco = [lid for lid, bus in self.loads_bus.items() if bus >= 1]
+        if loads_disco: net.update_loads(id=loads_disco, connected=[False] * len(loads_disco))
+        if loads_reco: net.update_loads(id=loads_reco, connected=[True] * len(loads_reco))
+        
+        gens_disco = [lid for lid, bus in self.gens_bus.items() if bus == -1]
+        gens_reco = [lid for lid, bus in self.gens_bus.items() if bus >= 1]
+        if gens_disco: net.update_generators(id=gens_disco, connected=[False] * len(gens_disco))
+        if gens_reco: net.update_generators(id=gens_reco, connected=[True] * len(gens_reco))
+
+        # 4. Handle full substation topology changes (Grid2Op substations_id / topo_vector)
+        # This implements node merging/splitting via coupler manipulation
+        # Note: Selector switch toggling is NOT needed for pypowsybl for these experto actions.
+        if self.substations:
+            all_switches = net.get_switches(attributes=['name', 'voltage_level_id'])
+            for sub_id, topo_vector in self.substations.items():
+                try:
+                    if sub_id < 0 or sub_id >= len(nm.name_sub):
+                        print(f"Warning: Substation ID {sub_id} out of range (max {len(nm.name_sub)-1})")
+                        continue
+                        
+                    sub_name = nm.name_sub[sub_id]
+                    
+                    # Determine if this is a merge (all connected elements on same bus)
+                    connected_buses = set(b for b in topo_vector if b >= 1)
+                    is_merge = len(connected_buses) <= 1
+    
+                    # Filter switches for this substation
+                    sub_switches = all_switches[all_switches['voltage_level_id'] == sub_name]
+                    
+                    # Update Coupler switches (COUPL or TRO in name)
+                    # For a merge, these should be CLOSED. For a split, OPENED.
+                    coupler_ids = []
+                    for sw_id, row in sub_switches.iterrows():
+                        sw_name = row['name'] if 'name' in row and pd.notna(row['name']) and row['name'] != "" else sw_id
+                        sw_name = str(sw_name).upper()
+                        if 'COUPL' in sw_name or 'TRO' in sw_name:
+                            coupler_ids.append(sw_id)
+                    
+                    if coupler_ids:
+                        try:
+                            # Grid2Op 'merge' means couplers are closed (open=False)
+                            net.update_switches(id=coupler_ids, open=[not is_merge] * len(coupler_ids))
+                        except Exception as e:
+                            print(f"Warning: Coupler update failed for {sub_name}: {e}")
+                except Exception as e:
+                    print(f"Warning: Failed to apply substation topology changes for ID {sub_id}: {e}")
 
 
 class PowerReductionAction(PypowsyblAction):
@@ -251,19 +247,18 @@ class PowerReductionAction(PypowsyblAction):
         super().__init__()
         self.loads_p = loads_p or {}
         self.gens_p = gens_p or {}
+        self._modifications.append(self._apply_power_reduction)
 
-        def apply_power_reduction(nm: 'NetworkManager'):
-            net = nm.network
-            if self.loads_p:
-                load_ids = list(self.loads_p.keys())
-                target_ps = list(self.loads_p.values())
-                net.update_loads(id=load_ids, p0=target_ps)
-            if self.gens_p:
-                gen_ids = list(self.gens_p.keys())
-                target_ps = list(self.gens_p.values())
-                net.update_generators(id=gen_ids, target_p=target_ps)
-
-        self._modifications.append(apply_power_reduction)
+    def _apply_power_reduction(self, nm: 'NetworkManager'):
+        net = nm.network
+        if self.loads_p:
+            load_ids = list(self.loads_p.keys())
+            target_ps = list(self.loads_p.values())
+            net.update_loads(id=load_ids, p0=target_ps)
+        if self.gens_p:
+            gen_ids = list(self.gens_p.keys())
+            target_ps = list(self.gens_p.values())
+            net.update_generators(id=gen_ids, target_p=target_ps)
 
 
 class ActionSpace:
