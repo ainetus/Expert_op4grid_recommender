@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Optional, Dict, List, Tuple, Any, Union
 
 from .branch_switching import close_branches, open_branches
+from .loop_flows import complete_loop_flows
 
 
 class NetworkManager:
@@ -586,7 +587,7 @@ class NetworkManager:
             if use_dc:
                 # DC load flow - run_dc uses its own default parameters
                 results = lf.run_dc(self.network)
-                return results[0] if results else None
+                result_obj = results[0] if results else None
             else:
                 try:
                     results = self._run_ac_with_init_fallback(params)
@@ -608,9 +609,11 @@ class NetworkManager:
                     except Exception as e2:
                         print(f"Load flow failed in slow mode: {e2}")
                         return None
-                        
-                return result_obj
-                
+
+            if result_obj is not None and result_obj.status == lf.ComponentStatus.CONVERGED:
+                complete_loop_flows(self.network, dc=use_dc)
+            return result_obj
+
         except Exception as e:
             print(f"Load flow failed: {e}")
             return None

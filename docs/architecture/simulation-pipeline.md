@@ -250,7 +250,7 @@ a slow-mode-only safety margin since v0.3.0.post1.
 ```text
 run_load_flow(dc=False, fast=True, voltage_init_mode=None)
 │
-├── if dc → lf.run_dc(network) and return (single linear LF, no retry).
+├── if dc → lf.run_dc(network) (single linear LF, no retry).
 │
 └── AC path
     ├── if fast: copy params; provider transformerVoltageControlMode=
@@ -325,6 +325,43 @@ match, and solves anything else:
 The result is taken once: the next check, or the graph, forgets it. A cut that
 did not converge is handed over too, with every flow at 0, for
 `DO_FORCE_OVERLOAD_GRAPH_EVEN_IF_GRAPH_BROKEN_APART`.
+
+### 3.10 A transformer with both ends on one node (`complete_loop_flows`)
+
+Closing a coupler in parallel with a phase shifter puts both ends of the phase
+shifter on one node. OpenLoadFlow leaves such a branch out of its equations and
+gives it no flow: NaN, which an observation reads as 0. The coupler
+short-circuits it instead. With `V` the voltage of the node and `a = rho·e^{jα}`
+the ratio at the current tap, the loop carries `V·|a − 1| / |r + jx|`, often
+more than the limit of the transformer.
+
+`run_load_flow` ends with `complete_loop_flows` (`pypowsybl_backend/loop_flows.py`)
+when it converged. It computes the flows of these transformers and writes them on
+the network, where the observations and the caller's diagrams read them. In DC,
+the active power only, at nominal voltage: a cut solved in DC on an AC state
+(§ 3.8) must find the same loop on both sides. The check is one read of the
+transformers, 0.4 to 2.4 ms per load flow.
+
+No other flow changes. What stays approximate:
+
+- **The consumption of the loop**, mostly reactive, is not returned to the load
+  flow, so the voltage and the current are a little high. Against a load flow
+  that keeps the coupler apart, on every merge of a large grid that loops a
+  transformer (17 voltage levels):
+
+  | Loading of the transformer | Error on it | Error on the other branches |
+  |---|---|---|
+  | up to its limit | 0.4 point at most | 2.3 points at most |
+  | one to three times | 0.2 to 5 % too high | 0.4 to 30 points |
+  | beyond | 24 to 100 % too high | 40 points and more |
+
+  A transformer without a limit does not warn: next to a loop of 7,800 A, the
+  other branches are off by up to 9 points.
+
+- **A line** in this position stays without flow: only its own charging would run
+  through it.
+- **A transformer without impedance** stays without flow: nothing limits the
+  current.
 
 ## 4. `obs.simulate(action)` — the canonical action simulation
 

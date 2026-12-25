@@ -136,6 +136,7 @@ expert_op4grid_recommender/
 │   ├── observation.py         # Grid2op-compatible observation
 │   ├── action_space.py        # Action creation (topology, switching)
 │   ├── branch_switching.py    # Open / close a branch with the switches it has
+│   ├── loop_flows.py          # Flows of a transformer with both ends on one node
 │   ├── topology.py            # Topology vector management (legacy; unused by pipeline)
 │   └── overflow_analysis.py   # Overflow graph without alphaDeesp
 │
@@ -561,8 +562,13 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.8` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8.post1` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8.post1 highlights**: a phase shifter short-circuited by a coupler shows
+> the current of its loop instead of 0 % (`pypowsybl_backend/loop_flows.py`, run
+> after each load flow). It only changes the states where both ends of a
+> transformer are on one node. See `docs/release-notes/v0.3.8.post1.md`.
+>
 > **v0.3.8 highlights** (#142): a branch without a breaker is really opened
 > (`pypowsybl_backend/branch_switching.py`), and the actions are assessed in AC
 > when the overflow graph had to be built in DC — both change results, in those

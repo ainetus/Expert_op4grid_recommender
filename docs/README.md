@@ -99,12 +99,15 @@ dataset, used to validate the maneuver module.
   session handoff: status, results, and next tasks.
 
 ## Release notes (`release-notes/`)
-Per-version notes (v0.2.2 → v0.3.8). The canonical, continuously updated
+Per-version notes (v0.2.2 → v0.3.8.post1). The canonical, continuously updated
 history is [CHANGELOG.md](../CHANGELOG.md). Latest:
+[`release-notes/v0.3.8.post1.md`](release-notes/v0.3.8.post1.md) — **a phase
+shifter short-circuited by a coupler**: it shows the current of its loop instead
+of 0 %. Before it:
 [`release-notes/v0.3.8.md`](release-notes/v0.3.8.md) — **lines without a
 breaker, grids that diverge**: a branch is opened with the switches it has, the
 actions are assessed in AC when the graph is built in DC, and the caller can
-simulate the actions itself. Before it:
+simulate the actions itself. Then:
 [`release-notes/v0.3.7.md`](release-notes/v0.3.7.md) — **the actions one by
 one**: step 2 hands over each action as soon as it is assessed, and its
 simulation reads less. Then:
