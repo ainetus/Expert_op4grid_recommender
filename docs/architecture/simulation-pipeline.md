@@ -383,6 +383,25 @@ Leaks are detectable via `nm.network.get_variant_ids()`, and since R4 the
 kept-variant registry + LRU backstop (§2.1) bounds any that slip through across
 analyses.
 
+### 4.2 Opening and closing a branch
+
+An order at both ends — `disco_…` / `reco_…`, the contingency, the lines cut for
+the overflow graph — goes through `pypowsybl_backend/branch_switching.py`:
+
+1. `update_lines(connected1=…, connected2=…)` first. pypowsybl operates the
+   breakers, and none marked fictitious since its 1.16; it says nothing of an end
+   without one (a tap, a foreign substation, a load break switch).
+2. **Opening**: a branch still connected at both ends gets the switches next to it
+   opened, at both ends. One open end is enough: the line carries nothing, and
+   the other end is left as it is. Opening it too moves the loading of the other
+   branches by 0.32 point at most (24 lines of a detailed 400/225 kV grid).
+3. **Closing**: an end still open is linked to the nearest busbar section — the
+   way with the fewest switches to close, then the shortest.
+4. A branch that has no switch at all is reported (`Warning: branch …`).
+
+A topology action that lists its `switches` operates those, and nothing else. An
+order at one end only is left to pypowsybl.
+
 ## 5. Contingency simulation (`utils.simulation.simulate_contingency`)
 
 > **R4 note.** The grid2op and pypowsybl simulation helpers were unified into a

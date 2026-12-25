@@ -169,6 +169,15 @@ class BusAction(PypowsyblAction):
             if trafos_ex_disco: net.update_2_windings_transformers(id=trafos_ex_disco, connected2=[False] * len(trafos_ex_disco))
             if lines_ex_reco: net.update_lines(id=lines_ex_reco, connected2=[True] * len(lines_ex_reco))
             if trafos_ex_reco: net.update_2_windings_transformers(id=trafos_ex_reco, connected2=[True] * len(trafos_ex_reco))
+
+            # The same order at both ends takes a branch out of service, or puts it
+            # back: pypowsybl alone does nothing at an end without a breaker.
+            for lid, bus_or in self.lines_or_bus.items():
+                bus_ex = self.lines_ex_bus.get(lid, 0)
+                if bus_or == bus_ex == -1:
+                    nm.disconnect_line(lid)
+                elif bus_or >= 1 and bus_ex >= 1:
+                    nm.reconnect_line(lid)
             
             # 3. Batch load/generator changes
             loads_disco = [lid for lid, bus in self.loads_bus.items() if bus == -1]

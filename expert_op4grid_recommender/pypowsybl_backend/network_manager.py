@@ -13,6 +13,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional, Dict, List, Tuple, Any, Union
 
+from .branch_switching import close_branches, open_branches
+
 
 class NetworkManager:
     """
@@ -614,16 +616,8 @@ class NetworkManager:
             return None
     
     def disconnect_line(self, line_id: str):
-        """Disconnect a line (open both terminals)."""
-        # P3: O(1) membership on the cached sets instead of fetching the full
-        # lines / 2wt tables on every call. The element index is structural and
-        # never changes across variants, so the sets stay valid.
-        if line_id in self._lines_set:
-            self.network.update_lines(id=line_id, connected1=False, connected2=False)
-        elif line_id in self._trafos_set:
-            self.network.update_2_windings_transformers(
-                id=line_id, connected1=False, connected2=False
-            )
+        """Take a line or transformer out of service (see ``open_branches``)."""
+        self.disconnect_lines_batch([line_id])
 
     def reconnect_line(self, line_id: str, bus_or: int = 1, bus_ex: int = 1):
         """
@@ -634,14 +628,18 @@ class NetworkManager:
             bus_or: Bus number at origin (1 or 2)
             bus_ex: Bus number at extremity (1 or 2)
         """
-        # P3: cached-set membership instead of full-table fetches (see disconnect_line).
-        if line_id in self._lines_set:
-            self.network.update_lines(id=line_id, connected1=True, connected2=True)
-        elif line_id in self._trafos_set:
-            self.network.update_2_windings_transformers(
-                id=line_id, connected1=True, connected2=True
-            )
-    
+        close_branches(self.network, *self._lines_and_trafos([line_id]))
+
+    def _lines_and_trafos(self, branch_ids: List[str]) -> Tuple[List[str], List[str]]:
+        """The known lines, then the known transformers, among ``branch_ids``.
+
+        P3: O(1) membership on the cached sets instead of fetching the full
+        lines / 2wt tables on every call. The element index is structural and
+        never changes across variants, so the sets stay valid.
+        """
+        return ([b for b in branch_ids if b in self._lines_set],
+                [b for b in branch_ids if b in self._trafos_set])
+
     def get_line_flows(self, columns: Optional[List[str]] = None) -> pd.DataFrame:
         """
         Get current line flows (P, Q, I) for all lines.
@@ -720,34 +718,7 @@ class NetworkManager:
         Args:
             line_ids: List of line IDs to disconnect
         """
-        if not line_ids:
-            return
-
-        # Separate lines and transformers
-        lines_to_disconnect = []
-        trafos_to_disconnect = []
-
-        for line_id in line_ids:
-            if line_id in self._lines_set:
-                lines_to_disconnect.append(line_id)
-            elif line_id in self._trafos_set:
-                trafos_to_disconnect.append(line_id)
-
-        # Batch update lines
-        if lines_to_disconnect:
-            self.network.update_lines(
-                id=lines_to_disconnect,
-                connected1=[False] * len(lines_to_disconnect),
-                connected2=[False] * len(lines_to_disconnect)
-            )
-
-        # Batch update transformers
-        if trafos_to_disconnect:
-            self.network.update_2_windings_transformers(
-                id=trafos_to_disconnect,
-                connected1=[False] * len(trafos_to_disconnect),
-                connected2=[False] * len(trafos_to_disconnect)
-            )
+        open_branches(self.network, *self._lines_and_trafos(line_ids))
 
     def _read_branches(self, *columns: str) -> np.ndarray:
         """Values of ``columns`` in the working variant: one row per line or
