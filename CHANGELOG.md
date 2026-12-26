@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8.post2] - 2026-12-26
+
+One addition on top of `0.3.8.post1`, off unless the caller asks for it, with no
+breaking API change. The results do not change without it. Works with expertop4grid
+0.3.5 and later (floor unchanged). See `docs/release-notes/v0.3.8.post2.md`.
+
+### Added
+
+- **The prioritized actions can be simulated in one run** (pypowsybl backend),
+  for a host that has room for no other process: `context["simulate_actions"] =
+  grouped_simulations`. One security analysis of pypowsybl solves them all from
+  the N-1 state. The assessment takes 2 to 3.4 times less than one action after the
+  other: 1.45 s instead of 4.9 for 16 actions on a European 220-400 kV grid, 0.4
+  instead of 0.8 on the French 225/400 kV one. Unset, nothing changes.
+  - **The results move a little**: the run stops closer to the exact load flow
+    than `obs.simulate`. On 2,552 actions of 15 grids, a loading differs by 0.08
+    point at most: a line that close to its threshold can end on the other side.
+  - What it could solve otherwise than `obs.simulate` is left to `obs.simulate`:
+    an action that islands a part of the grid or does not converge, a grid whose
+    tap changers regulate, a load flow in DC, three actions or fewer…
+  - `simulate_together(start, actions)` gives the states themselves. A state's
+    variant takes the values of the run, once a diagram needs it.
+  - See `docs/architecture/simulation-pipeline.md` § 6.
+
+### Changed
+
+- **The state after a load flow is read faster** (pypowsybl backend), with the
+  same values to the last bit: the ends of the branches are looked up once. An
+  observation takes 9.5 ms instead of 19.7 on a European 400/220 kV grid, 5.1
+  instead of 7.8 on a detailed French one.
+
 ## [0.3.8.post1] - 2026-12-25
 
 One fix on top of `0.3.8`, with no breaking API change. It changes the results
