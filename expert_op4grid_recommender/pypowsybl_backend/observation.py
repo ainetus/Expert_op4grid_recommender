@@ -8,13 +8,60 @@ matching the grid2op observation interface.
 
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Tuple, Optional, Any, TYPE_CHECKING
+from typing import Dict, List, NamedTuple, Tuple, Optional, Any, TYPE_CHECKING
 import pypowsybl.loadflow as lf
 # from expert_op4grid_recommender.utils.helpers import Timer
 
 if TYPE_CHECKING:
     from .network_manager import NetworkManager
     from .action_space import ActionSpace
+
+
+class StateTables(NamedTuple):
+    """What the state of an observation is computed from."""
+
+    #: Flows, terminals and their buses, one row per branch in ``name_line`` order
+    branches: pd.DataFrame
+    #: Voltages, voltage level and connected component, by bus of the bus view
+    buses: pd.DataFrame
+    #: Powers, bus and connection, by load
+    loads: pd.DataFrame
+    #: The same by generator, with its energy source and its target
+    gens: pd.DataFrame
+
+
+#: The columns of these tables. Only they cross from pypowsybl: the tables are
+#: read once per simulated action, and the default getters bring every column.
+_BRANCH_COLUMNS = ['p1', 'q1', 'i1', 'p2', 'q2', 'i2', 'connected1', 'connected2',
+                   'bus1_id', 'bus2_id']
+_BUS_COLUMNS = ['v_mag', 'v_angle', 'voltage_level_id', 'connected_component']
+_LOAD_COLUMNS = ['p', 'q', 'bus_id', 'connected']
+_GEN_COLUMNS = ['p', 'q', 'energy_source', 'target_p', 'bus_id', 'connected']
+
+
+def read_state_tables(nm: 'NetworkManager') -> StateTables:
+    """The tables of the working variant."""
+    net = nm.network
+    branches = pd.concat([net.get_lines(attributes=_BRANCH_COLUMNS),
+                          net.get_2_windings_transformers(attributes=_BRANCH_COLUMNS)])
+    return StateTables(
+        branches=branches.reindex(nm.name_line),
+        buses=net.get_buses(attributes=_BUS_COLUMNS),
+        loads=net.get_loads(attributes=_LOAD_COLUMNS),
+        gens=net.get_generators(attributes=_GEN_COLUMNS),
+    )
+
+
+def write_state_tables(nm: 'NetworkManager', tables: StateTables) -> None:
+    """Give the working variant the powers and the voltages of the tables."""
+    net = nm.network
+    lines, trafos = nm._lines_and_trafos(list(tables.branches.index))
+    flows = tables.branches[['p1', 'q1', 'p2', 'q2']]
+    net.update_lines(flows.loc[lines])
+    net.update_2_windings_transformers(flows.loc[trafos])
+    net.update_buses(tables.buses[['v_mag', 'v_angle']])
+    net.update_loads(tables.loads[['p']])
+    net.update_generators(tables.gens[['p']])
 
 
 class PypowsyblObservation:
@@ -81,30 +128,14 @@ class PypowsyblObservation:
         self._refresh_state()
     
     def _refresh_state(self):
-        """Refresh cached state from network. OPTIMIZED with vectorized operations."""
+        """Refresh cached state from network."""
+        self._set_state(read_state_tables(self._network_manager))
+
+    def _set_state(self, tables: 'StateTables'):
+        """Compute the cached state from the tables. OPTIMIZED with vectorized operations."""
         nm = self._network_manager
-        net = nm.network
-
-        # Line and transformer information - fetch all at once including terminal buses
-        # Columns needed for: flows, status, angles, and bus assignments. Only
-        # these cross from pypowsybl: this runs once per simulated action, and
-        # the default getters bring every column of the tables.
-        line_cols = ['p1', 'q1', 'i1', 'p2', 'q2', 'i2', 'connected1', 'connected2',
-                     'bus1_id', 'bus2_id']
-        lines_df = net.get_lines(attributes=line_cols)
-        trafos_df = net.get_2_windings_transformers(attributes=line_cols)
-        all_terminals_df = pd.concat([lines_df, trafos_df])
-        reindexed_flows = all_terminals_df.reindex(nm.name_line)
-        # The voltage levels of a branch are the same in every variant
-        vl1, vl2 = nm.line_voltage_levels
-        reindexed_flows['voltage_level1_id'] = vl1
-        reindexed_flows['voltage_level2_id'] = vl2
-
-        # Bus voltages and angles - fetch with voltage_level_id for bus assignments.
-        # Fetch connected_component here too so the component/main-load computation
-        # below reuses this single get_buses() call instead of re-fetching it twice.
-        bus_cols = ['v_mag', 'v_angle', 'voltage_level_id', 'connected_component']
-        bus_data_df = net.get_buses(attributes=bus_cols)
+        reindexed_flows = tables.branches
+        bus_data_df = tables.buses
         bus_df_aligned = bus_data_df.reindex(nm.name_sub)
 
         # Cache line currents and powers as arrays for fast access
@@ -121,18 +152,12 @@ class PypowsyblObservation:
         self._v_mag = bus_df_aligned['v_mag'].values
         self._v_angle = bus_df_aligned['v_angle'].values
 
-        # Get angles per line terminal - pass pre-fetched bus data (full DataFrame for VL fallback)
-        self._compute_line_angles(reindexed_flows, bus_data_df)
-
         # Local bus numbers (1, 2, ...) per voltage level, shared by the line
         # terminals and the injections so that both read the same numbering
         bus_to_rank = self._local_bus_ranks(bus_data_df)
 
-        # Compute bus assignments for line terminals - pass pre-fetched data
-        self._compute_line_buses(reindexed_flows, bus_to_rank)
-
-        # Compute line terminal voltages (with VL fallback for disconnected terminals)
-        self._compute_line_voltages(reindexed_flows, bus_data_df)
+        # Angle, voltage and bus number at each line terminal
+        self._compute_line_terminals(reindexed_flows, bus_data_df, bus_to_rank)
 
         # Compute line impedances (R, X) from network data
         self._compute_line_impedances(reindexed_flows)
@@ -141,13 +166,9 @@ class PypowsyblObservation:
         self._compute_line_cos_phi()
 
         # Load and generation - ensure alignment with name_load/name_gen.
-        # Single get_loads() call (with bus_id) reused for both the aligned
-        # load arrays and the per-component load below.
-        loads_full = net.get_loads(attributes=['p', 'q', 'bus_id', 'connected'])
+        loads_full = tables.loads
         loads_df = loads_full.reindex(nm.name_load)
-        gens_df = net.get_generators(
-            attributes=['p', 'q', 'energy_source', 'target_p', 'bus_id', 'connected']
-        ).reindex(nm.name_gen)
+        gens_df = tables.gens.reindex(nm.name_gen)
         self._load_p = loads_df['p'].fillna(0.0).values
         self._load_q = loads_df['q'].fillna(0.0).values
         self._gen_p = gens_df['p'].fillna(0.0).values
@@ -207,44 +228,33 @@ class PypowsyblObservation:
         else:
             self._rho = i_or / limit_or
     
-    def _compute_line_angles(self, terminals: pd.DataFrame, bus_data_df: pd.DataFrame):
-        """Compute voltage angles at line terminals with VL fallback for disconnected lines.
+    def _compute_line_terminals(self, terminals: pd.DataFrame, buses: pd.DataFrame, bus_to_rank: pd.Series):
+        """Voltage angle, voltage magnitude and local bus number at line terminals.
 
-        For connected terminals, maps directly from bus_id to bus angle.
-        For disconnected terminals (bus_id is NaN), falls back to the average
-        angle of buses in the same voltage level - this gives the correct
-        bus angle even when the terminal itself is disconnected.
+        Each terminal reads the bus it is on. Without one (or without a voltage
+        there), its angle and its magnitude are the average of the buses of its
+        voltage level - this gives the correct values even when the terminal
+        itself is disconnected - and its bus number is -1.
         """
-        bus_angles = bus_data_df['v_angle']
-        theta_or = terminals['bus1_id'].map(bus_angles)
-        theta_ex = terminals['bus2_id'].map(bus_angles)
-
-        # Fallback for disconnected terminals: use voltage level average angle
-        vl_angle = bus_data_df.groupby('voltage_level_id')['v_angle'].mean()
-        theta_or = theta_or.fillna(terminals['voltage_level1_id'].map(vl_angle))
-        theta_ex = theta_ex.fillna(terminals['voltage_level2_id'].map(vl_angle))
-
-        self._theta_or = theta_or.fillna(0.0).values / 360 * 2 * np.pi
-        self._theta_ex = theta_ex.fillna(0.0).values / 360 * 2 * np.pi
-    
-    def _compute_line_voltages(self, terminals: pd.DataFrame, bus_data_df: pd.DataFrame):
-        """Compute voltage magnitudes at line terminals with VL fallback.
-
-        Same pattern as _compute_line_angles: for disconnected terminals where
-        bus_id is NaN, falls back to the average voltage magnitude of buses
-        in the same voltage level.
-        """
-        bus_vmag = bus_data_df['v_mag']
-        v_or = terminals['bus1_id'].map(bus_vmag)
-        v_ex = terminals['bus2_id'].map(bus_vmag)
-
-        # Fallback for disconnected terminals: use voltage level average V
-        vl_vmag = bus_data_df.groupby('voltage_level_id')['v_mag'].mean()
-        v_or = v_or.fillna(terminals['voltage_level1_id'].map(vl_vmag))
-        v_ex = v_ex.fillna(terminals['voltage_level2_id'].map(vl_vmag))
-
-        self._v_or = v_or.fillna(0.0).values
-        self._v_ex = v_ex.fillna(0.0).values
+        columns = buses[['v_angle', 'v_mag']].assign(rank=bus_to_rank)
+        # The voltage levels of a branch are the same in every variant
+        for side, status, levels, end in zip(('bus1_id', 'bus2_id'), ('connected1', 'connected2'),
+                                             self._network_manager.line_voltage_levels, ('or', 'ex')):
+            at = columns.reindex(terminals[side])
+            values = {}
+            for column in ('v_angle', 'v_mag'):
+                value = at[column].values.copy()
+                missing = np.isnan(value)
+                if missing.any():
+                    there = buses[buses['voltage_level_id'].isin(levels[missing])]
+                    average = there.groupby('voltage_level_id')[column].mean()
+                    value[missing] = average.reindex(levels[missing]).fillna(0.0).values
+                values[column] = value
+            setattr(self, f'_theta_{end}', values['v_angle'] / 360 * 2 * np.pi)
+            setattr(self, f'_v_{end}', values['v_mag'])
+            # Transformers without a status are connected
+            connected = terminals[status].fillna(True).astype(bool).values & terminals[side].notna().values
+            setattr(self, f'_line_{end}_bus', np.where(connected, at['rank'].fillna(1).astype(int).values, -1))
 
     def _compute_line_impedances(self, terminals: pd.DataFrame):
         """Assign line resistance and reactance from network branch data.
@@ -309,25 +319,6 @@ class PypowsyblObservation:
         rank = injections['bus_id'].map(bus_to_rank).fillna(1).astype(int).values
         return np.where(connected & injections['bus_id'].notna().values, rank, -1)
 
-    def _compute_line_buses(self, terminals: pd.DataFrame, bus_to_rank: pd.Series):
-        """Compute bus assignments for line terminals. OPTIMIZED with vectorization."""
-        # terminals is already reindexed to nm.name_line
-
-        # Map ranks and handle disconnections
-        # Default connected to True if missing (transformers often connected)
-        # Fix downcasting warnings by casting to bool after fillna
-        conn1 = terminals['connected1'].fillna(True).astype(bool).values
-        conn2 = terminals['connected2'].fillna(True).astype(bool).values
-        
-        # Map bus ranks
-        rank1 = terminals['bus1_id'].map(bus_to_rank).fillna(1).astype(int).values
-        rank2 = terminals['bus2_id'].map(bus_to_rank).fillna(1).astype(int).values
-        
-        # Disconnected terminals set to -1
-        # Also handle cases where bus_id is NaN but connected is True (should not happen in converged net)
-        self._line_or_bus = np.where(conn1 & terminals['bus1_id'].notna(), rank1, -1)
-        self._line_ex_bus = np.where(conn2 & terminals['bus2_id'].notna(), rank2, -1)
-    
     # ========== Grid2op-compatible properties ==========
     
     @property
@@ -858,28 +849,35 @@ class SolvedElsewhere(PypowsyblObservation):
     The state after an action, solved on another copy of the network.
 
     It reads like the observation ``start.simulate(action, keep_variant=True)``
-    returns, for a load flow that ran in another process from the same state.
-    The variant on this network is only solved when something asks for it
-    (``_variant_id``): a diagram of the state does, the card of the action
-    does not.
+    returns, for a load flow that ran in another process from the same state, or
+    together with those of other actions. The variant on this network is only
+    solved when something asks for it (``_variant_id``): a diagram of the state
+    does, the card of the action does not.
     """
 
     _NOT_THE_STATE = (*PypowsyblObservation._NOT_THE_STATE,
-                      '_start', '_action', '_fast_mode', '_variant_here')
+                      '_start', '_action', '_fast_mode', '_variant_here', '_tables')
 
     def __init__(self, start: 'PypowsyblObservation', action: 'PypowsyblAction',
-                 state: Dict[str, Any], fast_mode: bool = True):
+                 state: Optional[Dict[str, Any]] = None, fast_mode: bool = True,
+                 tables: Optional[StateTables] = None):
         """
         Args:
             start: The observation of this network the action starts from
             action: The action that was simulated
             state: The :meth:`solved_state` of the observation after it
             fast_mode: The load-flow mode it was simulated in
+            tables: What to compute the state from, instead of ``state``. The
+                variant gets their values: its own load flow stops within its
+                tolerance of them, or does not converge.
         """
         # Not super().__init__, which reads the state from the network
         for name in self._SAME_IN_EVERY_VARIANT:
             setattr(self, name, getattr(start, name))
-        vars(self).update(state)
+        vars(self).update(state or {})
+        if tables is not None:
+            self._set_state(tables)
+        self._tables = tables
         self._start = start
         self._action = action
         self._fast_mode = fast_mode
@@ -896,6 +894,10 @@ class SolvedElsewhere(PypowsyblObservation):
             nm = self._network_manager
             working = nm.network.get_working_variant_id()
             obs, _, _, _ = self._start.simulate(self._action, keep_variant=True, fast_mode=self._fast_mode)
+            if self._tables is not None:
+                nm.set_working_variant(obs._variant_id)
+                write_state_tables(nm, self._tables)
+                self._tables = None
             nm.set_working_variant(working)  # simulate leaves the network on its base variant
             self._variant_here = obs._variant_id
         return self._variant_here

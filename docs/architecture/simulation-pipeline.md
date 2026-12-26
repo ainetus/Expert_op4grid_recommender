@@ -611,6 +611,53 @@ flow —, since the load flow of an action starts from that state. A copy throug
 the binary buffer is not enough: on the small test grid, it moves the last
 digit of some loadings.
 
+**One run for all the actions.** `grouped_simulations`
+(`pypowsybl_backend/grouped_simulation.py`) is such a generator, for a host that
+has room for no other process: one pypowsybl security analysis solves all the
+actions. The network is handed over to the load flow once instead of once per
+action, the N-1 state is solved once, and each action starts from it. Set it as
+it is: `context["simulate_actions"] = grouped_simulations`.
+
+- **The run.** A security analysis simulates actions after a contingency only,
+  and the lost line cannot be one: the actions start from the N-1 state, where it
+  is out already. The contingency is a closed switch that leads nowhere, such as
+  the disconnector of that line. Each action is an operator strategy: what it
+  changes on a copy of the N-1 state (switches, loads, targets, taps), read there
+  and undone.
+- **What the run gives.** The flows of the branches and the voltages. Who is on
+  which node is read on that copy, and the output of each generator follows from
+  the rule of the load flow: the imbalance shared out in proportion to the maximum
+  power, within the limits. The reactive power of the generators is unknown
+  (`gen_q` is NaN).
+- **Its precision.** `simulate` stops once production and consumption balance
+  within 1 MW, which leaves a loading up to 0.08 point off. The run goes on to
+  0.01 MW, and solves the equations a hundred times closer (`PRECISION`): with the
+  default, the opening of a coupler could leave the power of a line 0.15 MW off,
+  0.4 point on a small one.
+- **What is left to `simulate`**, for one action: its load flow does not converge,
+  it cuts off a part of the grid or brings one back, it connects or disconnects a
+  load or a generator, it puts both ends of a transformer on one node (§ 3.10), it
+  starts or stops a generator that holds the voltage, or the powers of a voltage
+  level do not add up within 1 MW. For all of them: DC, a grid where
+  more than five tap changers or shunts regulate, a run whose N-1 state is not the
+  one of the study, or three actions or fewer, which take no longer one by one.
+- **The diagrams.** The states are `SolvedElsewhere`: the variant of an action is
+  solved when a diagram reads it, then takes the values of the run, so that the
+  diagram and the card agree.
+
+The states were compared with those of `simulate` in Co-Study4Grid, on 183
+contingencies of 15 grids (400/225 kV France, detailed or not, and Europe). The
+run took 2,552 of their 2,582 actions, and each leaves the grid in the same
+topology, with the same lines overloaded. A loading differs by 0.08 point at most
+(median 0.002), on the lines above 50 %. A line that close to its threshold can end
+on the other side: it happened once in the 1,566 cards of the app compared since,
+at 95.0001 % against 94.9999.
+
+An action whose load flow does not converge on its own can converge in the run,
+which starts from the N-1 state, with its generators already at their reactive
+limits: 2 actions of 2,134 on the detailed French grids. Their active flows move
+as they do in a load flow without the reactive limits, which converges.
+
 ## 7. Thermal limits & overload calculation
 
 ### 7.1 Sources

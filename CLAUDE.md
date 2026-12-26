@@ -137,6 +137,8 @@ expert_op4grid_recommender/
 │   ├── action_space.py        # Action creation (topology, switching)
 │   ├── branch_switching.py    # Open / close a branch with the switches it has
 │   ├── loop_flows.py          # Flows of a transformer with both ends on one node
+│   ├── grouped_simulation.py  # Several actions simulated in one run (a security
+│   │                          #   analysis): context["simulate_actions"] = grouped_simulations
 │   ├── topology.py            # Topology vector management (legacy; unused by pipeline)
 │   └── overflow_analysis.py   # Overflow graph without alphaDeesp
 │

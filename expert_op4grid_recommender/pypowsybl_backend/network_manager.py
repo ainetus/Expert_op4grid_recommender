@@ -130,7 +130,10 @@ class NetworkManager:
         """Cache element information for fast access."""
         # Read on first need (see the properties of the same names)
         self._cached_switch_ids = None
+        self._cached_switch_levels = None
         self._cached_line_voltage_levels = None
+        self._cached_node_breaker_levels = None
+        self._cached_regulates_in_steps = None
 
         # Lines (AC lines + transformers) - cache the DataFrames for reuse
         self._cached_lines_df = self.network.get_lines()
@@ -339,6 +342,37 @@ class NetworkManager:
         return self._cached_switch_ids
 
     @property
+    def switch_levels(self) -> pd.Series:
+        """Voltage level of every switch, by id, read once."""
+        if self._cached_switch_levels is None:
+            switches = self.network.get_switches(attributes=['voltage_level_id'])
+            self._cached_switch_levels = switches['voltage_level_id']
+        return self._cached_switch_levels
+
+    @property
+    def node_breaker_levels(self) -> frozenset:
+        """Ids of the voltage levels described by their switches, read once."""
+        if self._cached_node_breaker_levels is None:
+            kinds = self.network.get_voltage_levels(attributes=['topology_kind'])['topology_kind']
+            self._cached_node_breaker_levels = frozenset(kinds.index[kinds == 'NODE_BREAKER'])
+        return self._cached_node_breaker_levels
+
+    @property
+    def regulates_in_steps(self) -> bool:
+        """Whether the load flow moves tap changers or shunts, step by step, all
+        over the grid. Where they stop depends on the state it starts from. A few
+        of them hardly change more than their own loading. Read once."""
+        if self._cached_regulates_in_steps is None:
+            net = self.network
+            self._cached_regulates_in_steps = 5 < sum(
+                int(table[column].sum()) for table, column in (
+                    (net.get_ratio_tap_changers(attributes=['regulating']), 'regulating'),
+                    (net.get_phase_tap_changers(attributes=['regulating']), 'regulating'),
+                    (net.get_shunt_compensators(attributes=['voltage_regulation_on']), 'voltage_regulation_on'),
+                ))
+        return self._cached_regulates_in_steps
+
+    @property
     def line_voltage_levels(self) -> Tuple[np.ndarray, np.ndarray]:
         """Voltage level ids at the origin and the extremity of each branch, in
         ``name_line`` order. Read once: they are the same in every variant."""
@@ -526,6 +560,30 @@ class NetworkManager:
                 return lf.run_ac(self.network, parameters=fallback_params)
         return results
 
+    def ac_parameters(self, fast: bool = False) -> lf.Parameters:
+        """A copy of the AC load-flow parameters, in the ``fast`` mode of
+        :meth:`run_load_flow` or not.
+
+        "Fast" mode keeps transformer + shunt voltage control ON — so tap
+        positions still shape the reactive flows and branch currents we score —
+        but runs the tap-changer regulation with AFTER_GENERATOR_VOLTAGE_CONTROL
+        instead of the provider's default incremental outer loop. On the full
+        France grid the incremental loop needs ~57 Newton iterations per LF
+        (~4.6 s); after-generator converges in ~20 (~0.7 s) for the same
+        constrained-line current (<0.5 % delta) — a ~6-7x per-LF speedup with no
+        accuracy loss on the overloads. Slow mode (fast=False) keeps the
+        incremental loop as the max-fidelity fallback. (Previously fast mode
+        disabled tap/shunt control entirely, which was faster still but changed
+        the currents.)
+        """
+        params = lf.Parameters.from_json(self.lf_parameters.to_json())
+        if fast:
+            params.provider_parameters = {
+                **(self.lf_parameters.provider_parameters or {}),
+                "transformerVoltageControlMode": "AFTER_GENERATOR_VOLTAGE_CONTROL",
+            }
+        return params
+
     def run_load_flow(self, dc: Optional[bool] = None, fast: bool = False,
                       voltage_init_mode: Optional['lf.VoltageInitMode'] = None):
         """
@@ -560,29 +618,10 @@ class NetworkManager:
         if voltage_init_mode is not None and not use_dc:
             needs_copy = True
         if needs_copy:
-            # Create a shallow copy via JSON to avoid modifying the main lf_parameters
-            params = lf.Parameters.from_json(self.lf_parameters.to_json())
-            if fast:
-                # "Fast" mode keeps transformer + shunt voltage control ON — so
-                # tap positions still shape the reactive flows and branch
-                # currents we score — but runs the tap-changer regulation with
-                # AFTER_GENERATOR_VOLTAGE_CONTROL instead of the provider's
-                # default incremental outer loop. On the full France grid the
-                # incremental loop needs ~57 Newton iterations per LF (~4.6 s);
-                # after-generator converges in ~20 (~0.7 s) for the same
-                # constrained-line current (<0.5 % delta) — a ~6-7x per-LF
-                # speedup with no accuracy loss on the overloads. Slow mode
-                # (fast=False) keeps the incremental loop as the max-fidelity
-                # fallback. (Previously fast mode disabled tap/shunt control
-                # entirely, which was faster still but changed the currents.)
-                provider = dict(self.lf_parameters.provider_parameters or {})
-                provider["transformerVoltageControlMode"] = (
-                    "AFTER_GENERATOR_VOLTAGE_CONTROL"
-                )
-                params.provider_parameters = provider
+            params = self.ac_parameters(fast)
             if voltage_init_mode is not None:
                 params.voltage_init_mode = voltage_init_mode
-        
+
         try:
             if use_dc:
                 # DC load flow - run_dc uses its own default parameters

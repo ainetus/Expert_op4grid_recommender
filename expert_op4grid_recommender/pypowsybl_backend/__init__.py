@@ -38,6 +38,7 @@ Usage Example:
 from .network_manager import NetworkManager
 from .observation import PypowsyblObservation, PypowsyblAction, SolvedElsewhere
 from .action_space import ActionSpace, LineStatusAction, BusAction
+from .grouped_simulation import grouped_simulations, simulate_together
 from .simulation_env import SimulationEnvironment, make_simulation_env
 from .topology import TopologyManager
 from .overflow_analysis import (
@@ -56,7 +57,11 @@ __all__ = [
     'PypowsyblAction',
     'ActionSpace',
     'TopologyManager',
-    
+
+    # Several actions in one run
+    'grouped_simulations',
+    'simulate_together',
+
     # Action types
     'LineStatusAction',
     'BusAction',
