@@ -294,3 +294,22 @@ def test_normal_actions_unaffected_by_power_reduction_classifier():
     for action_desc, expected in cases:
         assert classifier.identify_action_type(action_desc) == expected, \
             f"Expected {expected} for {action_desc.get('description_unitaire')}"
+
+
+def test_classifying_an_action_does_not_derive_its_set_bus():
+    """A catalogue of thousands of switch actions is classified at each study load:
+    the topology pass behind ``content`` waits for a reader of ``set_bus``."""
+    from unittest.mock import MagicMock
+    from expert_op4grid_recommender.action_evaluation.classifier import ActionClassifier
+    from expert_op4grid_recommender.data_loader import LazyActionDict
+
+    cache = MagicMock()
+    lazy = LazyActionDict({"description_unitaire": "Ouverture COUPL", "switches": {"VL1_COUPL DJ_OC": True}},
+                          topology_cache=cache)
+    curtailment = LazyActionDict({"switches": {"VL1_G1 DJ_OC": True}, "content": {"set_gen_p": {"G1": 0.0}}},
+                                 topology_cache=cache)
+
+    classifier = ActionClassifier()
+    assert classifier.identify_action_type(lazy) == "open_coupling"
+    assert classifier.identify_action_type(curtailment) == "gen_power_reduction"
+    cache.compute_bus_assignments.assert_not_called()

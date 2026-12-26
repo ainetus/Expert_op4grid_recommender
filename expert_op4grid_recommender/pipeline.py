@@ -357,26 +357,31 @@ def run_analysis_step1(analysis_date: Optional[datetime],
     pre_existing_rho = {}
     worsening_threshold = config.PRE_EXISTING_OVERLOAD_WORSENING_THRESHOLD
 
+    # Read once: an observation copies the array at each access, and a list is
+    # gone through for each name looked up
+    rho_before, rho_after = obs.rho, obs_simu_defaut.rho
+    monitored = set(lines_we_care_about)
     for i, l_name in enumerate(obs_simu_defaut.name_line):
-        if l_name in lines_we_care_about and obs_simu_defaut.rho[i] >= 1:
-            if obs.rho[i] >= 1:
-                if obs_simu_defaut.rho[i] > obs.rho[i] * (1 + worsening_threshold):
+        if l_name in monitored and rho_after[i] >= 1:
+            if rho_before[i] >= 1:
+                if rho_after[i] > rho_before[i] * (1 + worsening_threshold):
                     lines_overloaded_ids.append(i)
                 else:
                     pre_existing_overloads.append(
-                        f"{l_name} (rho_N={obs.rho[i]:.3f}, rho_N-1={obs_simu_defaut.rho[i]:.3f})"
+                        f"{l_name} (rho_N={rho_before[i]:.3f}, rho_N-1={rho_after[i]:.3f})"
                     )
-                pre_existing_rho[i] = float(obs.rho[i])
+                pre_existing_rho[i] = float(rho_before[i])
             else:
                 lines_overloaded_ids.append(i)
     if pre_existing_overloads:
         print(f"Ignoring {len(pre_existing_overloads)} pre-existing overload(s) "
               f"(already overloaded before contingency): {pre_existing_overloads}")
+    in_service = obs_simu_defaut.line_status
     non_connected_reconnectable_lines = [
         l_name for i, l_name in enumerate(env.name_line)
         if
         l_name not in current_lines_defaut and l_name not in lines_non_reconnectable and not
-        obs_simu_defaut.line_status[i]
+        in_service[i]
     ]
     if config.IGNORE_RECONNECTIONS:
         non_connected_reconnectable_lines = []
@@ -750,6 +755,7 @@ def run_analysis_step2_discovery(context: AnalysisContext,
 def iter_analysis_step2_discovery(context: AnalysisContext,
                                   recommender=None,
                                   params: Optional[Dict[str, Any]] = None,
+                                  announce: bool = False,
                                   ) -> Generator[Any, None, AnalysisResult]:
     """:func:`run_analysis_step2_discovery`, one assessed action at a time.
 
@@ -758,10 +764,18 @@ def iter_analysis_step2_discovery(context: AnalysisContext,
     :class:`AnalysisResult`. The scores of the other candidates and the
     combined pairs only come with that result. ``assessment_time`` leaves out
     what the caller does between two actions.
+
+    With ``announce``, a ``FoundActions`` comes first: the actions the model
+    returned, known long before the first one is simulated on a large grid.
     """
-    from expert_op4grid_recommender.utils.reassessment import iter_reassess_prioritized_actions
+    from expert_op4grid_recommender.utils.reassessment import (
+        FoundActions,
+        iter_reassess_prioritized_actions,
+    )
 
     output, prediction_time = _predict_actions(context, recommender, params)
+    if announce:
+        yield FoundActions(dict(output.prioritized_actions))
     steps = iter_reassess_prioritized_actions(output.prioritized_actions, context)
     assessment_time = 0.0
     while True:

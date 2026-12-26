@@ -23,7 +23,7 @@ operations, which are expensive. Instead, we simulate the switch topology change
 in pure Python using a Union-Find (disjoint set) data structure.
 """
 
-from typing import List, Dict, Optional, Set, Tuple
+from typing import List, Dict, Iterator, Optional, Set, Tuple
 import warnings
 from collections import defaultdict
 
@@ -557,6 +557,17 @@ def _reindex_bus_numbers_per_vl(
 # Cached Network Topology Data
 # =============================================================================
 
+def _by_id(df: pd.DataFrame, column: str) -> dict:
+    """``{element id: value of the column}``, from plain lists: read one at a
+    time, the values of a string column cost far more (pandas 3)."""
+    return dict(zip(df.index.tolist(), df[column].tolist()))
+
+
+def _rows(df: pd.DataFrame, *columns: str) -> Iterator[tuple]:
+    """``(element id, value of each column)`` per row, from plain lists."""
+    return zip(df.index.tolist(), *(df[c].tolist() for c in columns))
+
+
 class NetworkTopologyCache:
     """
     Cache for network switch topology data.
@@ -615,93 +626,63 @@ class NetworkTopologyCache:
     def _build_vl_topology_data(self):
         """Build per-voltage-level topology structures for fast lookup."""
         self._vl_switches = defaultdict(list)  # vl_id -> list of (switch_id, node1, node2)
-        self._vl_switch_states = {}  # switch_id -> is_open (initial state)
         self._vl_nodes = defaultdict(set)  # vl_id -> set of all nodes
-        
-        self._switch_to_vl = {}  # switch_id -> voltage_level_id (reverse lookup)
 
-        # Process switches — vectorized (replaces iterrows for ~6x speedup on large grids)
-        self._switch_to_vl = self._switches_df['voltage_level_id'].to_dict()
+        # switch_id -> voltage_level_id (reverse lookup)
+        self._switch_to_vl = _by_id(self._switches_df, 'voltage_level_id')
 
         valid_sw = self._switches_df.dropna(subset=['bus_breaker_bus1_id', 'bus_breaker_bus2_id'])
-        self._vl_switch_states = valid_sw['open'].to_dict()
+        # switch_id -> is_open (initial state)
+        self._vl_switch_states = _by_id(valid_sw, 'open')
 
-        # Build per-VL switch lists + node sets in a single pass over the
-        # underlying numpy arrays. Benchmarked ~7.8× faster than the
-        # equivalent `pandas.groupby(...).iter()` loop on a 85 000-switch
-        # / 6 800-VL grid (374 ms → 48 ms). Pandas groupby iteration is
-        # expensive because it materialises a DataFrame slice per group;
-        # here we stay in raw Python/numpy and build two dicts directly.
-        _vl_switches = self._vl_switches
-        _vl_nodes = self._vl_nodes
-        vl_arr = valid_sw['voltage_level_id'].values
-        idx_arr = valid_sw.index.values
-        b1_arr = valid_sw['bus_breaker_bus1_id'].values
-        b2_arr = valid_sw['bus_breaker_bus2_id'].values
-        for i in range(len(vl_arr)):
-            vl_id = vl_arr[i]
-            b1 = b1_arr[i]
-            b2 = b2_arr[i]
-            sw_tup = (idx_arr[i], b1, b2)
-            sw_list = _vl_switches.get(vl_id)
-            if sw_list is None:
-                _vl_switches[vl_id] = [sw_tup]
-                _vl_nodes[vl_id] = {b1, b2}
-            else:
-                sw_list.append(sw_tup)
-                nodes = _vl_nodes[vl_id]
-                nodes.add(b1)
-                nodes.add(b2)
-        
+        # The switches and the nodes of each voltage level, in one pass
+        for switch_id, vl_id, b1, b2 in _rows(
+                valid_sw, 'voltage_level_id', 'bus_breaker_bus1_id', 'bus_breaker_bus2_id'):
+            self._vl_switches[vl_id].append((switch_id, b1, b2))
+            self._vl_nodes[vl_id].update((b1, b2))
+
         # Element-to-node mappings (using bus_breaker_bus_id for bus-breaker topology)
-        self._load_to_node = dict(zip(self._loads_df.index, self._loads_df['bus_breaker_bus_id']))
-        self._gen_to_node = dict(zip(self._generators_df.index, self._generators_df['bus_breaker_bus_id']))
-        self._shunt_to_node = dict(zip(self._shunts_df.index, self._shunts_df['bus_breaker_bus_id']))
-        
+        self._load_to_node = _by_id(self._loads_df, 'bus_breaker_bus_id')
+        self._gen_to_node = _by_id(self._generators_df, 'bus_breaker_bus_id')
+        self._shunt_to_node = _by_id(self._shunts_df, 'bus_breaker_bus_id')
+
         # Branch terminals to nodes (using bus_breaker_bus1/2_id)
-        self._branch_or_to_node = dict(zip(self._branches_df.index, self._branches_df['bus_breaker_bus1_id']))
-        self._branch_ex_to_node = dict(zip(self._branches_df.index, self._branches_df['bus_breaker_bus2_id']))
-        
+        self._branch_or_to_node = _by_id(self._branches_df, 'bus_breaker_bus1_id')
+        self._branch_ex_to_node = _by_id(self._branches_df, 'bus_breaker_bus2_id')
+
         # Element-to-VL mappings for filtering
-        self._load_to_vl = dict(zip(self._loads_df.index, self._loads_df['voltage_level_id']))
-        self._gen_to_vl = dict(zip(self._generators_df.index, self._generators_df['voltage_level_id']))
-        self._shunt_to_vl = dict(zip(self._shunts_df.index, self._shunts_df['voltage_level_id']))
-        
+        self._load_to_vl = _by_id(self._loads_df, 'voltage_level_id')
+        self._gen_to_vl = _by_id(self._generators_df, 'voltage_level_id')
+        self._shunt_to_vl = _by_id(self._shunts_df, 'voltage_level_id')
+
         # Branch terminal to VL mappings
-        self._branch_or_to_vl = dict(zip(self._branches_df.index, self._branches_df['voltage_level1_id']))
-        self._branch_ex_to_vl = dict(zip(self._branches_df.index, self._branches_df['voltage_level2_id']))
-        
+        self._branch_or_to_vl = _by_id(self._branches_df, 'voltage_level1_id')
+        self._branch_ex_to_vl = _by_id(self._branches_df, 'voltage_level2_id')
+
         # Line terminal to node and VL mappings (lines only, not transformers)
         # Lines are what connect a substation to the external network
-        self._line_or_to_node = dict(zip(self._lines_df.index, self._lines_df['bus_breaker_bus1_id']))
-        self._line_ex_to_node = dict(zip(self._lines_df.index, self._lines_df['bus_breaker_bus2_id']))
-        self._line_or_to_vl = dict(zip(self._lines_df.index, self._lines_df['voltage_level1_id']))
-        self._line_ex_to_vl = dict(zip(self._lines_df.index, self._lines_df['voltage_level2_id']))
-        
+        self._line_or_to_node = _by_id(self._lines_df, 'bus_breaker_bus1_id')
+        self._line_ex_to_node = _by_id(self._lines_df, 'bus_breaker_bus2_id')
+        self._line_or_to_vl = _by_id(self._lines_df, 'voltage_level1_id')
+        self._line_ex_to_vl = _by_id(self._lines_df, 'voltage_level2_id')
+
         # Determine which VLs have lines (are connected to external network)
-        self._vls_with_lines: Set[str] = set()
-        for line_id in self._lines_df.index:
-            vl1 = self._line_or_to_vl.get(line_id)
-            vl2 = self._line_ex_to_vl.get(line_id)
-            if vl1:
-                self._vls_with_lines.add(vl1)
-            if vl2:
-                self._vls_with_lines.add(vl2)
-        
+        self._vls_with_lines: Set[str] = {
+            vl for vls in (self._line_or_to_vl, self._line_ex_to_vl) for vl in vls.values() if vl
+        }
+
         # Build transformer connectivity: which nodes connect to which other VLs
         # transformer_id -> (node_in_vl1, vl1, node_in_vl2, vl2)
-        self._transformers = {}
-        for branch_id in self._branches_df.index:
-            # A branch is a transformer if it connects two different voltage levels
-            # (lines also connect different VLs but they go to other substations)
-            if branch_id not in self._lines_df.index:
-                vl1 = self._branch_or_to_vl.get(branch_id)
-                vl2 = self._branch_ex_to_vl.get(branch_id)
-                node1 = self._branch_or_to_node.get(branch_id)
-                node2 = self._branch_ex_to_node.get(branch_id)
-                if vl1 and vl2 and node1 and node2:
-                    self._transformers[branch_id] = (node1, vl1, node2, vl2)
-    
+        # A branch is a transformer if it connects two different voltage levels
+        # (lines also connect different VLs but they go to other substations)
+        self._transformers = {
+            branch_id: (node1, vl1, node2, vl2)
+            for branch_id, node1, vl1, node2, vl2 in _rows(
+                self._branches_df, 'bus_breaker_bus1_id', 'voltage_level1_id',
+                'bus_breaker_bus2_id', 'voltage_level2_id')
+            if branch_id not in self._line_or_to_vl and vl1 and vl2 and node1 and node2
+        }
+
     def _build_fast_lookup_tables(self):
         """
         Build per-VL lookup tables that make per-action content computation fast.
@@ -723,9 +704,7 @@ class NetworkTopologyCache:
         self._vl_generators: Dict[str, List[str]] = defaultdict(list)
         self._vl_shunts: Dict[str, List[str]] = defaultdict(list)
 
-        for branch_id in self._branches_df.index:
-            vl1 = self._branch_or_to_vl.get(branch_id)
-            vl2 = self._branch_ex_to_vl.get(branch_id)
+        for branch_id, vl1, vl2 in _rows(self._branches_df, 'voltage_level1_id', 'voltage_level2_id'):
             if vl1:
                 self._vl_branches_or[vl1].append(branch_id)
             if vl2:
@@ -798,49 +777,29 @@ class NetworkTopologyCache:
         self._disconnected_branches_or: Set[str] = set()  # Branch OR side disconnected
         self._disconnected_branches_ex: Set[str] = set()  # Branch EX side disconnected
         
-        # Vectorized disconnected element detection (replaces 5 iterrows loops)
         def _disconnected_set(df, col):
             s = df[col]
-            return set(df[s.isna() | ~s.isin(main_component_buses)].index)
+            return set(df.index[s.isna() | ~s.isin(main_component_buses)].tolist())
 
         self._disconnected_loads = _disconnected_set(loads_with_bus, 'bus_id')
         self._disconnected_generators = _disconnected_set(gens_with_bus, 'bus_id')
         self._disconnected_shunts = _disconnected_set(shunts_with_bus, 'bus_id')
         self._disconnected_branches_or = _disconnected_set(branches_with_bus, 'bus1_id')
         self._disconnected_branches_ex = _disconnected_set(branches_with_bus, 'bus2_id')
-        
+
         # Also add element connection nodes to _vl_nodes
         # This is critical: elements may be connected to nodes not in switch topology
-        for load_id, node in self._load_to_node.items():
-            if pd.notna(node):
-                vl = self._load_to_vl.get(load_id)
+        for df, node_column, vl_column in (
+            (self._loads_df, 'bus_breaker_bus_id', 'voltage_level_id'),
+            (self._generators_df, 'bus_breaker_bus_id', 'voltage_level_id'),
+            (self._shunts_df, 'bus_breaker_bus_id', 'voltage_level_id'),
+            (self._branches_df, 'bus_breaker_bus1_id', 'voltage_level1_id'),
+            (self._branches_df, 'bus_breaker_bus2_id', 'voltage_level2_id'),
+        ):
+            for _, node, vl in _rows(df[df[node_column].notna()], node_column, vl_column):
                 if vl:
                     self._vl_nodes[vl].add(node)
-        
-        for gen_id, node in self._gen_to_node.items():
-            if pd.notna(node):
-                vl = self._gen_to_vl.get(gen_id)
-                if vl:
-                    self._vl_nodes[vl].add(node)
-        
-        for shunt_id, node in self._shunt_to_node.items():
-            if pd.notna(node):
-                vl = self._shunt_to_vl.get(shunt_id)
-                if vl:
-                    self._vl_nodes[vl].add(node)
-        
-        for branch_id, node in self._branch_or_to_node.items():
-            if pd.notna(node):
-                vl = self._branch_or_to_vl.get(branch_id)
-                if vl:
-                    self._vl_nodes[vl].add(node)
-        
-        for branch_id, node in self._branch_ex_to_node.items():
-            if pd.notna(node):
-                vl = self._branch_ex_to_vl.get(branch_id)
-                if vl:
-                    self._vl_nodes[vl].add(node)
-    
+
     def compute_bus_assignments(
         self,
         switch_changes: Dict[str, bool],

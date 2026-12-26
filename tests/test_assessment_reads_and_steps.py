@@ -15,7 +15,8 @@ pytest.importorskip("pypowsybl")
 from expert_op4grid_recommender import config, pipeline
 from expert_op4grid_recommender.backends import Backend
 from expert_op4grid_recommender.pypowsybl_backend.observation import PypowsyblObservation
-from expert_op4grid_recommender.utils.reassessment import AssessedAction
+from expert_op4grid_recommender.utils import reassessment
+from expert_op4grid_recommender.utils.reassessment import AssessedAction, FoundActions
 
 CONTINGENCY = "P.SAOL31RONCI"
 
@@ -109,6 +110,52 @@ def test_an_observation_reads_the_same_from_narrow_tables(result, step2_context)
         _assert_same(_state(narrow), _state(full))
 
 
+def test_the_topology_of_the_grid_is_that_of_its_substations(result, step2_context):
+    """Read in one go, for a solved state and for an action not applied yet."""
+    start, cards = step2_context.obs_simu_defaut, result.prioritized_actions.values()
+    seen = set()
+    for obs in [start, *(card["observation"] for card in cards), *(start + card["action"] for card in cards)]:
+        by_substation = np.concatenate([obs.sub_topology(sub) for sub in range(obs.n_sub)])
+        _assert_same(obs.topo_vect, by_substation)
+        seen.add(by_substation.tobytes())
+    assert len(seen) > 5  # not vacuous
+
+
+def test_each_position_of_the_topology_names_its_element(step2_context):
+    obs = step2_context.obs_simu_defaut
+    nm = obs._network_manager
+    elements = [
+        element for sub in range(obs.n_sub) for element in (
+            *({"type": "load", "load_id": i} for i in nm._loads_per_sub[sub]),
+            *({"type": "gen", "gen_id": i} for i in nm._gens_per_sub[sub]),
+            *({"line_id": True, "line_or_id": i} for i in nm._lines_or_per_sub[sub]),
+            *({"line_id": True, "line_ex_id": i} for i in nm._lines_ex_per_sub[sub]))]
+    assert [obs.topo_vect_element(position) for position in range(len(obs.topo_vect))] == elements
+
+
+def test_the_reactive_power_at_both_ends_is_the_network_s(step2_context):
+    obs = step2_context.obs_simu_defaut
+    nm = obs._network_manager
+    nm.set_working_variant(obs._variant_id)
+    try:
+        flows = pd.concat([nm.network.get_lines(), nm.network.get_2_windings_transformers()])
+    finally:
+        nm.set_working_variant(nm.base_variant_id)
+    flows = flows.reindex(nm.name_line).fillna(0.0)
+    _assert_same(obs.q_or, flows["q1"].values)
+    _assert_same(obs.q_ex, flows["q2"].values)
+    assert np.abs(obs.q_or).max() > 1.0  # not vacuous
+    obs.q_or[:] = 0.0  # the caller's own copy
+    assert np.abs(obs.q_or).max() > 1.0
+
+
+def test_only_the_state_the_actions_start_from_keeps_its_tables(result, step2_context):
+    """They take 4 MB on a European grid."""
+    assert step2_context.obs_simu_defaut._read is not None
+    assert [card["observation"]._read for card in result.prioritized_actions.values()] == [None] * len(
+        result.prioritized_actions)
+
+
 def test_what_is_read_once_is_the_same_in_every_variant(result, step2_context):
     nm = step2_context.obs_simu_defaut._network_manager
     for card in result.prioritized_actions.values():
@@ -190,6 +237,25 @@ def test_step_by_step_the_discovery_is_the_same(result, step2_context):
     assert streamed.structural_antennas == result.structural_antennas
     assert list(streamed.combined_actions) == list(result.combined_actions)
     assert streamed.assessment_time > 0
+
+
+def test_the_actions_found_are_announced_before_their_assessment(result, step2_context, monkeypatch):
+    assessed = []
+    assess = reassessment.iter_reassess_prioritized_actions
+    monkeypatch.setattr(reassessment, "iter_reassess_prioritized_actions",
+                        lambda actions, context: assessed.append(list(actions)) or assess(actions, context))
+    steps = pipeline.iter_analysis_step2_discovery(step2_context, announce=True)
+    found = next(steps)
+    assert isinstance(found, FoundActions)
+    assert list(found.actions) == list(result.prioritized_actions)
+    assert not assessed
+
+    first = next(steps)
+    assert isinstance(first, AssessedAction)
+    assert first.action_id == next(iter(found.actions))
+    assert first.card["action"] is found.actions[first.action_id]
+    assert assessed == [list(found.actions)]
+    steps.close()
 
 
 def test_the_time_between_two_actions_is_not_assessment(step2_context, monkeypatch):

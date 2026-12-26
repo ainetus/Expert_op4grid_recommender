@@ -195,6 +195,29 @@ def test_a_diagram_reads_the_values_of_the_card(start, together):
                 np.testing.assert_array_equal(drawn[name], value, err_msg=name)
 
 
+def test_who_is_where_is_read_again_where_it_changes_only(start, actions, monkeypatch):
+    """The table of the buses and that of the busbar sections, as the network gives
+    them once each action is applied."""
+    more_buses, gaps = [], []
+    tables_after = grouped_simulation._Run._tables_after
+
+    def compared(run, settings):
+        tables, sections = tables_after(run, settings)
+        buses = run.net.get_buses(attributes=["voltage_level_id"])
+        gaps.extend([
+            list(tables.buses.index) != list(buses.index),
+            list(tables.buses["voltage_level_id"]) != list(buses["voltage_level_id"]),
+            sections.to_dict() != run.net.get_busbar_sections(attributes=["bus_id"])["bus_id"].to_dict(),
+        ])
+        more_buses.append(len(buses) - len(run.before.buses))
+        return tables, sections
+
+    monkeypatch.setattr(grouped_simulation._Run, "_tables_after", compared)
+    assert list(simulate_together(start, actions)) == list(actions)
+    assert not any(gaps)
+    assert min(more_buses) < 0  # nodes were merged: not vacuous
+
+
 def test_an_action_without_an_effect_leaves_the_state_as_it_is(start, actions):
     lost_already = start._action_space({"set_line_status": [(CONTINGENCY, -1)]})
     states = simulate_together(start, {"nothing": lost_already, **dict(list(actions.items())[:1])})
@@ -315,6 +338,22 @@ def test_the_actions_come_back_in_order(start, actions):
         state, info = states[i]
         assert state._action is listed[i][1]
         assert info == {"exception": []}
+
+
+def test_the_first_state_does_not_wait_for_the_others(start, actions, monkeypatch):
+    built = []
+    state_after = grouped_simulation._Run.state_after
+    monkeypatch.setattr(grouped_simulation._Run, "state_after",
+                        lambda run, action_id: built.append(action_id) or state_after(run, action_id))
+    listed = list(actions.items())[:5]
+    states = grouped_simulations(listed, None, start, True)
+    next(states)
+    assert built == [listed[0][0]]
+    # The caller may read the network meanwhile
+    nm = start._network_manager
+    assert nm.network.get_working_variant_id() == nm.base_variant_id
+    assert len(list(states)) == 4
+    assert built == [action_id for action_id, _ in listed]
 
 
 def test_a_few_actions_are_simulated_here(start, actions):

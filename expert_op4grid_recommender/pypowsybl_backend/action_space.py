@@ -193,7 +193,7 @@ class BusAction(PypowsyblAction):
         # This implements node merging/splitting via coupler manipulation
         # Note: Selector switch toggling is NOT needed for pypowsybl for these experto actions.
         if self.substations:
-            all_switches = net.get_switches(attributes=['name', 'voltage_level_id'])
+            levels = nm.switch_levels
             for sub_id, topo_vector in self.substations.items():
                 try:
                     if sub_id < 0 or sub_id >= len(nm.name_sub):
@@ -206,18 +206,19 @@ class BusAction(PypowsyblAction):
                     connected_buses = set(b for b in topo_vector if b >= 1)
                     is_merge = len(connected_buses) <= 1
     
-                    # Filter switches for this substation
-                    sub_switches = all_switches[all_switches['voltage_level_id'] == sub_name]
-                    
+                    # The switches of this substation, with their names
+                    sub_switches = list(levels.index[levels.isin([sub_name]).values])
+                    names = net.get_switches(id=sub_switches, attributes=['name'])['name'] if sub_switches else {}
+
                     # Update Coupler switches (COUPL or TRO in name)
                     # For a merge, these should be CLOSED. For a split, OPENED.
                     coupler_ids = []
-                    for sw_id, row in sub_switches.iterrows():
-                        sw_name = row['name'] if 'name' in row and pd.notna(row['name']) and row['name'] != "" else sw_id
+                    for sw_id, name in names.items():
+                        sw_name = name if pd.notna(name) and name != "" else sw_id
                         sw_name = str(sw_name).upper()
                         if 'COUPL' in sw_name or 'TRO' in sw_name:
                             coupler_ids.append(sw_id)
-                    
+
                     if coupler_ids:
                         try:
                             # Grid2Op 'merge' means couplers are closed (open=False)

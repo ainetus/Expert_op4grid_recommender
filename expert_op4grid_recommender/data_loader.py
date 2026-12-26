@@ -196,6 +196,14 @@ class LazyActionDict(dict):
             return True  # content is always logically available
         return super().__contains__(key)
 
+    def content_but_set_bus(self) -> dict:
+        """``content``, for a reader of anything but its ``set_bus``: not derived
+        from the switches for that. The rest of it is in the file."""
+        if self._content_computed or not super().get("switches"):
+            return self["content"]
+        content = super().get("content")
+        return content if isinstance(content, dict) else {}
+
 
 def enrich_actions_lazy(dict_actions: dict, n_grid) -> dict:
     """Wrap action dicts with :class:`LazyActionDict` so ``content`` is computed on demand.

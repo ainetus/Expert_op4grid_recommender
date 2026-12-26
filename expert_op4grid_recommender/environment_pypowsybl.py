@@ -146,7 +146,8 @@ def setup_environment_configs_pypowsybl(analysis_date: Optional[datetime.datetim
                                          env_folder: Optional[Union[str, Path]] = None,
                                          env_name: Optional[str] = None,
                                          network: Optional[pp.network.Network] = None,
-                                         skip_initial_obs: bool = False
+                                         skip_initial_obs: bool = False,
+                                         dict_action: Optional[Dict] = None,
                                          ) -> Tuple[SimulationEnvironment, Optional[PypowsyblObservation], str, str,
                                                     Optional[List], Dict, List[str], List[str]]:
     """
@@ -167,6 +168,10 @@ def setup_environment_configs_pypowsybl(analysis_date: Optional[datetime.datetim
             which forwards it to `SimulationEnvironment`. Useful when an outer
             caller (HTTP backend, notebook, …) already holds a Network instance
             — avoids a duplicate ~1-5 s pypowsybl parse on large grids.
+        skip_initial_obs: Forwarded to `get_env_first_obs_pypowsybl`: the
+            observation returned is then ``None``.
+        dict_action: The action space, when the caller has read it already: the
+            file is not read again.
 
     Returns:
         tuple: A tuple containing:
@@ -186,7 +191,8 @@ def setup_environment_configs_pypowsybl(analysis_date: Optional[datetime.datetim
         env_name = config.ENV_NAME
 
     # Load action dictionary
-    dict_action = load_actions(config.ACTION_FILE_PATH)
+    if dict_action is None:
+        dict_action = load_actions(config.ACTION_FILE_PATH)
 
     # Create environment
     env, obs, env_path = get_env_first_obs_pypowsybl(

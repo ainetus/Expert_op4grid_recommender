@@ -51,11 +51,14 @@ class NodeMergingMixin:
         obs = self.obs_defaut
 
         line_to_bus = {}
+        # Read once: an observation copies the array at each access
+        or_subs, or_buses = obs.line_or_to_subid, obs.line_or_bus
+        ex_subs, ex_buses = obs.line_ex_to_subid, obs.line_ex_bus
         for line_id, line_name in enumerate(obs.name_line):
-            if obs.line_or_to_subid[line_id] == sub_id:
-                line_to_bus[line_name] = int(obs.line_or_bus[line_id])
-            elif obs.line_ex_to_subid[line_id] == sub_id:
-                line_to_bus[line_name] = int(obs.line_ex_bus[line_id])
+            if or_subs[line_id] == sub_id:
+                line_to_bus[line_name] = int(or_buses[line_id])
+            elif ex_subs[line_id] == sub_id:
+                line_to_bus[line_name] = int(ex_buses[line_id])
 
         # Sum positive capacity per bus from overflow graph edges
         positive_flow_per_bus = {bus: 0.0 for bus in buses}

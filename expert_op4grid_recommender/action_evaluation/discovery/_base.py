@@ -1107,25 +1107,26 @@ class DiscovererBase:
         constraints: Dict[str, float] = {}
         if self.obs_linecut is None:
             return constraints
+        monitored = None
+        if self.lines_we_care_about is not None and len(self.lines_we_care_about) > 0:
+            monitored = set(self.lines_we_care_about)
+        # Read once: an observation copies the array at each access
+        rho_n, rho_defaut, rho_linecut = self.obs.rho, self.obs_defaut.rho, self.obs_linecut.rho
+        worsening_threshold = getattr(
+            config, "PRE_EXISTING_OVERLOAD_WORSENING_THRESHOLD", 0.02
+        )
         for line_name, capacity_l in name_to_capacity.items():
-            if (
-                self.lines_we_care_about is not None
-                and len(self.lines_we_care_about) > 0
-            ):
-                if line_name not in self.lines_we_care_about:
-                    continue
+            if monitored is not None and line_name not in monitored:
+                continue
 
             line_id = self._line_name_to_id.get(line_name)
             if line_id is None or capacity_l < 1e-6:
                 continue
-            rho_before = float(self.obs_defaut.rho[line_id])
-            rho_after = float(self.obs_linecut.rho[line_id])
+            rho_before = float(rho_defaut[line_id])
+            rho_after = float(rho_linecut[line_id])
             if rho_after > rho_before:
                 # Skip pre-existing overloads unless they worsen beyond threshold
-                n_state_rho = float(self.obs.rho[line_id])
-                worsening_threshold = getattr(
-                    config, "PRE_EXISTING_OVERLOAD_WORSENING_THRESHOLD", 0.02
-                )
+                n_state_rho = float(rho_n[line_id])
 
                 if n_state_rho >= 1.0:
                     if rho_after > n_state_rho * (1 + worsening_threshold):

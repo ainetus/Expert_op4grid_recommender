@@ -368,7 +368,26 @@ class TestSimulationEnvironment:
         
         assert obs is not None
         assert isinstance(obs.rho, np.ndarray)
-    
+
+    def test_the_first_load_flow_is_kept_with_the_base_variant(self, temp_network_file):
+        """A host reads the solved base variant when the kept result says it converged."""
+        from expert_op4grid_recommender.pypowsybl_backend import SimulationEnvironment
+
+        env = SimulationEnvironment(network_path=temp_network_file)
+        nm = env.network_manager
+
+        assert env.base_load_flow.status == pypowsybl.loadflow.ComponentStatus.CONVERGED
+        nm.network.set_working_variant(nm.base_variant_id)
+        assert nm.network.get_lines()["p1"].notna().all()
+
+    def test_a_first_load_flow_that_fails_is_told(self, temp_network_file, monkeypatch):
+        from expert_op4grid_recommender.pypowsybl_backend import SimulationEnvironment
+        from expert_op4grid_recommender.pypowsybl_backend.network_manager import NetworkManager
+
+        monkeypatch.setattr(NetworkManager, "run_load_flow", lambda self, **kwargs: None)
+
+        assert SimulationEnvironment(network_path=temp_network_file).base_load_flow is None
+
     def test_thermal_limits(self, temp_network_file):
         """Test thermal limit handling."""
         from expert_op4grid_recommender.pypowsybl_backend import SimulationEnvironment

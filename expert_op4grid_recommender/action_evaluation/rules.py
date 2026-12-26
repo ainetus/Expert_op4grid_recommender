@@ -9,6 +9,8 @@
 # This file is part of expert_op4grid_recommender, Expert system analyzer based on ExpertOp4Grid principles. ⚡️ This tool builds overflow graphs,
 # applies expert rules to filter potential actions, and identifies relevant corrective measures to alleviate line overloads.
 
+from functools import cached_property
+
 import numpy as np
 from expert_op4grid_recommender.utils.data_utils import StateInfo
 from expert_op4grid_recommender.utils.load_training_data import aux_prevent_asset_reconnection
@@ -87,6 +89,22 @@ class ActionRuleValidator:
         # Cache line name to index mapping for bus assignment checks
         self._line_name_to_idx = {name: idx for idx, name in enumerate(obs.name_line)}
 
+        # An observation builds these again at every read: read once, when needed
+        self._sub_topologies: Dict[int, Any] = {}
+
+    @cached_property
+    def _line_or_bus(self) -> Any:
+        return self.obs.line_or_bus
+
+    @cached_property
+    def _line_ex_bus(self) -> Any:
+        return self.obs.line_ex_bus
+
+    def _sub_topology(self, sub_id: int) -> Any:
+        if sub_id not in self._sub_topologies:
+            self._sub_topologies[sub_id] = self.obs.sub_topology(sub_id)
+        return self._sub_topologies[sub_id]
+
     @staticmethod
     def _build_switch_state_map(obs: Any) -> Optional[Dict[str, bool]]:
         """
@@ -155,7 +173,7 @@ class ActionRuleValidator:
             idx = self._line_name_to_idx.get(line_name)
             if idx is not None:
                 checked_any = True
-                current_bus = int(obs.line_or_bus[idx])
+                current_bus = int(self._line_or_bus[idx])
                 if current_bus != target_bus:
                     all_match = False
                     break
@@ -166,7 +184,7 @@ class ActionRuleValidator:
                 idx = self._line_name_to_idx.get(line_name)
                 if idx is not None:
                     checked_any = True
-                    current_bus = int(obs.line_ex_bus[idx])
+                    current_bus = int(self._line_ex_bus[idx])
                     if current_bus != target_bus:
                         all_match = False
                         break
@@ -176,7 +194,7 @@ class ActionRuleValidator:
             for sub_id, target_topo in set_bus["substations_id"]:
                 if sub_id < len(obs.name_sub):
                     checked_any = True
-                    current_topo = obs.sub_topology(sub_id)
+                    current_topo = self._sub_topology(sub_id)
                     if not np.array_equal(current_topo, np.array(target_topo)):
                         all_match = False
                         break
@@ -249,7 +267,7 @@ class ActionRuleValidator:
             for sn in names:
                 idx = self._sub_name_to_idx.get(sn)
                 if idx is not None:
-                    topo.append(self.obs.sub_topology(idx))
+                    topo.append(self._sub_topology(idx))
             return names, topo
 
         set_bus = action_desc.get("content", {}).get("set_bus", {})
@@ -259,7 +277,7 @@ class ActionRuleValidator:
             sub_id = entry[0] if isinstance(entry, (list, tuple)) else entry
             try:
                 names.append(str(self.obs.name_sub[sub_id]))
-                topo.append(self.obs.sub_topology(sub_id))
+                topo.append(self._sub_topology(sub_id))
             except (IndexError, TypeError, KeyError):
                 continue
         return names, topo
@@ -281,13 +299,13 @@ class ActionRuleValidator:
         do_filter_action = False
         broken_rule = None
         if "load" not in action_type and "gen" not in action_type:
-            is_topo_subs_one_node = all(len(set(sub_topo) - {-1, 0}) == 1 for sub_topo in subs_topology)
             rules = {
                 "No action out of the overflow graph": (localization == "out_of_graph"),
                 "No line reconnection on constrained path": ("line" in action_type and "close" in action_type and localization == "constrained_path"),
                 "No line disconnection on dispatch path": ("line" in action_type and "open" in action_type and localization == "dispatch_path"),
                 "No node merging on constrained path": ("coupling" in action_type and "close" in action_type and localization == "constrained_path"),
-                "No node splitting on dispatch path": ("coupling" in action_type and "open" in action_type and localization == "dispatch_path" and is_topo_subs_one_node),
+                "No node splitting on dispatch path": ("coupling" in action_type and "open" in action_type and localization == "dispatch_path"
+                                                       and all(len(set(sub_topo) - {-1, 0}) == 1 for sub_topo in subs_topology)),
             }
             for rule_name, is_broken in rules.items():
                 if is_broken:

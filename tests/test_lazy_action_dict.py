@@ -389,6 +389,27 @@ class TestLazyActionDict:
         assert set_bus["lines_or_id"] == {}
         assert set_bus["loads_id"] == {}
 
+    def test_content_but_set_bus_does_not_derive_the_set_bus(self):
+        """What the file holds beside ``set_bus`` is read without a topology pass."""
+        from expert_op4grid_recommender.data_loader import LazyActionDict
+
+        cache = MagicMock()
+        with_setpoint = LazyActionDict(
+            {"switches": {"sw1": False}, "content": {"set_gen_p": {"G1": 10.0}}}, topology_cache=cache)
+        assert with_setpoint.content_but_set_bus()["set_gen_p"] == {"G1": 10.0}
+        assert LazyActionDict({"switches": {"sw1": False}}, topology_cache=cache).content_but_set_bus() == {}
+        cache.compute_bus_assignments.assert_not_called()
+        assert not with_setpoint._content_computed
+
+    def test_content_but_set_bus_is_the_content_without_switches(self):
+        """Without switches the content comes from the action id: no pass to spare."""
+        from expert_op4grid_recommender.data_loader import LazyActionDict
+
+        disco = LazyActionDict({"description_unitaire": "Ouverture de la ligne 'L1'"},
+                               topology_cache=MagicMock(), action_id="disco_L1")
+        assert disco.content_but_set_bus() == disco["content"]
+        assert disco["content"]["set_bus"]["lines_or_id"] == {"L1": -1}
+
 
 class TestEnrichActionsLazy:
     """Tests for the enrich_actions_lazy function."""

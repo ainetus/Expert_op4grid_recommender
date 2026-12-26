@@ -9,6 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A host that opens many studies can spare two calculations** (pypowsybl
+  backend):
+  - `setup_environment_configs_pypowsybl(dict_action=…)`: the action space the
+    caller has already read. The file is not read again.
+  - `SimulationEnvironment.base_load_flow`: the result of the load flow solved
+    with the environment, None when it failed. A host that needs the N state copies
+    the base variant instead of solving it again.
+- **The actions found, before the first one is simulated**:
+  `iter_analysis_step2_discovery(context, announce=True)` yields a `FoundActions`
+  first (`utils/reassessment.py`). A host names them at once: on a European
+  220-400 kV grid, they are known 0.2 s after the overflow graph, and the first
+  one is simulated 1.2 s later. Without `announce`, nothing changes.
+- **`q_or` and `q_ex`** on an observation of the pypowsybl backend: the reactive
+  power at both ends of each line.
+
+### Changed
+
+- **An analysis takes less time** (pypowsybl backend), with the same results: from
+  its start to the last action, all of them simulated in one run, 1.9 s instead of
+  2.5 on a European 220-400 kV grid, 0.75 instead of 0.9 on the French 225/400 kV
+  one, 2.7 instead of 3.5 on a MATPOWER RTE one.
+  - What an observation rebuilds at each read is read once where a loop goes
+    through the lines or the substations: detection of the overloads, rules, scores
+    of the node merging and splitting, topology vector.
+  - The components left without the overloads come from scipy, not from a graph
+    built line by line.
+  - The common run (`grouped_simulations`) hands over each state as soon as it is
+    built, and reads the nodes again in the voltage levels an action changes only.
+- **A study is set up faster** (pypowsybl backend), with the same results: the
+  tables of the network are read as plain lists. 0.31 s instead of 0.42 on a MATPOWER
+  RTE grid with pandas 3, whose text columns are slow to go through one value at a
+  time.
+- **Classifying an action no longer derives its `set_bus`** from its switches
+  (`LazyActionDict.content_but_set_bus`): the classifier does not read it. 0.02 s
+  instead of 0.2 for the 17,000 actions of that grid, classified once per study.
+
 ## [0.3.8.post2] - 2026-12-26
 
 One addition on top of `0.3.8.post1`, off unless the caller asks for it, with no
