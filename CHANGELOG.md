@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8.post3] - 2026-12-26
+
+The same results sooner, with no breaking API change. Works with expertop4grid 0.3.5
+and later (floor unchanged). See `docs/release-notes/v0.3.8.post3.md`.
+
 ### Added
 
 - **A host that opens many studies can spare two calculations** (pypowsybl
@@ -22,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `iter_analysis_step2_discovery(context, announce=True)` yields a `FoundActions`
   first (`utils/reassessment.py`). A host names them at once: on a European
   220-400 kV grid, they are known 0.2 s after the overflow graph, and the first
-  one is simulated 1.2 s later. Without `announce`, nothing changes.
+  one is simulated 0.9 to 1.5 s later. Without `announce`, nothing changes.
 - **`q_or` and `q_ex`** on an observation of the pypowsybl backend: the reactive
   power at both ends of each line.
 

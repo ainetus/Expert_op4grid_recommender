@@ -99,11 +99,14 @@ dataset, used to validate the maneuver module.
   session handoff: status, results, and next tasks.
 
 ## Release notes (`release-notes/`)
-Per-version notes (v0.2.2 → v0.3.8.post2). The canonical, continuously updated
+Per-version notes (v0.2.2 → v0.3.8.post3). The canonical, continuously updated
 history is [CHANGELOG.md](../CHANGELOG.md). Latest:
+[`release-notes/v0.3.8.post3.md`](release-notes/v0.3.8.post3.md) — **a shorter
+analysis, its actions named at once**: the same results sooner, and the actions
+found before the first one is simulated. Before it:
 [`release-notes/v0.3.8.post2.md`](release-notes/v0.3.8.post2.md) — **the
 prioritized actions simulated in one run**, for a host without room for other
-processes. Before it:
+processes. Then:
 [`release-notes/v0.3.8.post1.md`](release-notes/v0.3.8.post1.md) — **a phase
 shifter short-circuited by a coupler**: it shows the current of its loop instead
 of 0 %. Then:
