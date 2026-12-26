@@ -564,8 +564,14 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.8.post1` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8.post2` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8.post2 highlights**: the prioritized actions can be simulated in one run
+> (`pypowsybl_backend/grouped_simulation.py`, one pypowsybl security analysis), for
+> a host without room for other processes: `context["simulate_actions"] =
+> grouped_simulations`. Off unless set; the loadings then move by less than 0.1
+> point. See `docs/release-notes/v0.3.8.post2.md`.
+>
 > **v0.3.8.post1 highlights**: a phase shifter short-circuited by a coupler shows
 > the current of its loop instead of 0 % (`pypowsybl_backend/loop_flows.py`, run
 > after each load flow). It only changes the states where both ends of a
