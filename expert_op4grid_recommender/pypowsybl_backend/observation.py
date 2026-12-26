@@ -8,7 +8,7 @@ matching the grid2op observation interface.
 
 import numpy as np
 import pandas as pd
-from typing import Dict, List, NamedTuple, Tuple, Optional, Any, TYPE_CHECKING
+from typing import Dict, List, NamedTuple, Set, Tuple, Optional, Any, TYPE_CHECKING
 import pypowsybl.loadflow as lf
 # from expert_op4grid_recommender.utils.helpers import Timer
 
@@ -89,7 +89,10 @@ class PypowsyblObservation:
     _SAME_IN_EVERY_VARIANT = ('_network_manager', '_action_space', '_thermal_limits',
                               '_limit_or', '_limit_ex')
     #: The attributes that are not the state of the variant (:meth:`solved_state`).
-    _NOT_THE_STATE = (*_SAME_IN_EVERY_VARIANT, '_variant_id')
+    _NOT_THE_STATE = (*_SAME_IN_EVERY_VARIANT, '_variant_id', '_read')
+
+    #: The tables the state was computed from, when they come from the variant
+    _read: Optional[StateTables] = None
 
     def __init__(self, 
                  network_manager: 'NetworkManager',
@@ -129,7 +132,8 @@ class PypowsyblObservation:
     
     def _refresh_state(self):
         """Refresh cached state from network."""
-        self._set_state(read_state_tables(self._network_manager))
+        self._read = read_state_tables(self._network_manager)
+        self._set_state(self._read)
 
     def _set_state(self, tables: 'StateTables'):
         """Compute the cached state from the tables. OPTIMIZED with vectorized operations."""
@@ -204,6 +208,8 @@ class PypowsyblObservation:
         self._cached_i_ex = reindexed_flows['i2'].fillna(0.0).values
         self._cached_p_or = reindexed_flows['p1'].fillna(0.0).values
         self._cached_p_ex = reindexed_flows['p2'].fillna(0.0).values
+        self._cached_q_or = reindexed_flows['q1'].fillna(0.0).values
+        self._cached_q_ex = reindexed_flows['q2'].fillna(0.0).values
 
     def _compute_rho(self):
         """Compute line loading ratios. OPTIMIZED with vectorized operations."""
@@ -298,10 +304,15 @@ class PypowsyblObservation:
         """Local bus number (1, 2, ...) of each bus within its voltage level, by bus id."""
         if buses_df.empty:
             return pd.Series(dtype=int)
+        # Most voltage levels have one bus, the first
+        ranks = pd.Series(1, index=buses_df.index)
+        shared = buses_df['voltage_level_id'].duplicated(keep=False).values
         # Sort by ID within each VL to ensure consistent 1, 2 numbering
-        buses_sorted = buses_df.sort_index()
+        buses_sorted = buses_df[shared].sort_index()
         # cumcount() gives 0, 1, ... so add 1 for bus numbers
-        return buses_sorted.groupby('voltage_level_id').cumcount() + 1
+        numbers = buses_sorted.groupby('voltage_level_id').cumcount() + 1
+        ranks[numbers.index] = numbers
+        return ranks
 
     @staticmethod
     def _compute_injection_buses(injections: pd.DataFrame, bus_to_rank: pd.Series) -> np.ndarray:
@@ -376,6 +387,16 @@ class PypowsyblObservation:
     def p_ex(self) -> np.ndarray:
         """Active power at line extremity terminals (MW)."""
         return self._get_line_p_ex()
+
+    @property
+    def q_or(self) -> np.ndarray:
+        """Reactive power at line origin terminals (MVAr)."""
+        return self._cached_q_or.copy()
+
+    @property
+    def q_ex(self) -> np.ndarray:
+        """Reactive power at line extremity terminals (MVAr)."""
+        return self._cached_q_ex.copy()
     
     def _get_line_i_or(self) -> np.ndarray:
         """Get current intensity at line origins (A). Returns cached array."""
@@ -567,8 +588,8 @@ class PypowsyblObservation:
         Each element's value indicates which bus (1 or 2) it is connected to,
         or -1 if disconnected.
         """
-        topo_arrays = [self.sub_topology(sub_id) for sub_id in range(self.n_sub)]
-        return np.concatenate(topo_arrays) if topo_arrays else np.array([], dtype=int)
+        by_kind = (self._load_bus_cache, self._gen_bus_cache, self._line_or_bus, self._line_ex_bus)
+        return np.concatenate(by_kind).astype(int)[self._network_manager._cached_topo_order]
     
     def sub_topology(self, sub_id: int) -> np.ndarray:
         """
@@ -687,18 +708,9 @@ class PypowsyblObservation:
         """
         nm = self._network_manager
 
-        # Find which substation this position belongs to using cached sub_info
-        sub_info = nm._cached_sub_info
-        cumsum = 0
-        sub_id = 0
-        for i, count in enumerate(sub_info):
-            if cumsum + count > topo_vect_pos:
-                sub_id = i
-                break
-            cumsum += count
-
-        # Local position within the substation
-        local_pos = topo_vect_pos - cumsum
+        # The substation this position belongs to, and the position within it
+        sub_id = int(np.searchsorted(nm._cached_sub_starts, topo_vect_pos, side="right")) - 1
+        local_pos = topo_vect_pos - int(nm._cached_sub_starts[sub_id])
 
         # Use cached element lists for this substation
         load_ids_in_sub = nm._loads_per_sub[sub_id]
@@ -798,6 +810,8 @@ class PypowsyblObservation:
             # Create observation from simulated state
             obs_simu = PypowsyblObservation(nm, self._action_space, self._thermal_limits,
                                            variant_id=variant_id if keep_variant else None)
+            if self._variant_id is not None:
+                obs_simu._read = None  # after an action: no other simulation starts from it
 
             return obs_simu, 0.0, False, info
 
@@ -962,8 +976,24 @@ class ObservationWithTopologyOverride(PypowsyblObservation):
         """
         Topology vector with action overrides applied.
         """
-        topo_arrays = [self.sub_topology(sub_id) for sub_id in range(self.n_sub)]
-        return np.concatenate(topo_arrays) if topo_arrays else np.array([], dtype=int)
+        nm = self._network_manager
+        topo = self._base_obs.topo_vect
+        for sub_id in self._overridden_subs():
+            start = nm._cached_sub_starts[sub_id]
+            topo[start:start + nm._cached_sub_info[sub_id]] = self.sub_topology(sub_id)
+        return topo
+
+    def _overridden_subs(self) -> Set[int]:
+        """The substations where the action moves something."""
+        nm = self._network_manager
+        subs = {sub_id for sub_id in self._substations_override if 0 <= sub_id < nm._n_sub}
+        for lines, places in ((self._lines_or_bus_override, nm._cached_line_or_subid),
+                              (self._lines_ex_bus_override, nm._cached_line_ex_subid)):
+            subs |= {int(places[nm._line_name_to_idx[line]]) for line in lines if line in nm._line_name_to_idx}
+        for injections, levels in ((self._loads_bus_override, nm._load_to_sub),
+                                   (self._gens_bus_override, nm._gen_to_sub)):
+            subs |= {nm._sub_name_to_idx.get(levels.get(injection, ''), -1) for injection in injections}
+        return subs - {-1}
 
     def sub_topology(self, sub_id: int) -> np.ndarray:
         """

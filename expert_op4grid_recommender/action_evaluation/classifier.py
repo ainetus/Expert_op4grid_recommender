@@ -16,6 +16,7 @@ from typing import Dict, Any, Optional, Callable, Tuple, List
 from expert_op4grid_recommender.action_evaluation.action_types import (
     classify_by_description,
 )
+from expert_op4grid_recommender.data_loader import LazyActionDict
 
 
 class ActionClassifier:
@@ -295,7 +296,10 @@ class ActionClassifier:
             return "load_power_reduction"
         if "set_gen_p" in actions_desc and actions_desc["set_gen_p"]:
             return "gen_power_reduction"
-        content = actions_desc.get("content", {})
+        if isinstance(actions_desc, LazyActionDict):
+            content = actions_desc.content_but_set_bus()
+        else:
+            content = actions_desc.get("content", {})
         if isinstance(content, dict):
             if "set_load_p" in content and content["set_load_p"]:
                 return "load_power_reduction"

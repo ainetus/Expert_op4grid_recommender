@@ -12,6 +12,8 @@
 import numpy as np
 import networkx as nx
 import re
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from alphaDeesp.core.graphsAndPaths import Structured_Overload_Distribution_Graph
 
 
@@ -43,39 +45,47 @@ def get_n_connected_components_graph_with_overloads(obs_simu, lines_overloaded_i
               after removing all edges corresponding to the lines listed in
               `lines_overloaded_ids`.
     """
-    # Simplification tracked in marota/expert_op4grid_recommender#83: adapt by simplifying,
-    # just get topo graph and add a_or and rho attributes per edge.
-    # 2. List of edges: (Node1, Node2, {attributes})
-    edge_list = [("subid_"+str(or_subid)+"_bus_"+str(or_bus),"subid_"+str(ex_subid)+"_bus_"+str(ex_bus),{'name': edge_name,"a_or": a_or,"rho":rho})
-                 for edge_name, or_subid, or_bus, ex_subid, ex_bus, line_status, a_or, rho in
-                 zip(obs_simu.name_line, obs_simu.line_or_to_subid, obs_simu.line_or_bus, obs_simu.line_ex_to_subid,
-                     obs_simu.line_ex_bus,obs_simu.line_status,obs_simu.a_or,obs_simu.rho)]# if line_status]
+    # Nodes, numbered in the order the lines name them. A pair of nodes is one
+    # edge, whatever the number of circuits between them: what opens one of them
+    # opens the pair.
+    numbers = {}
+    pairs = np.array([
+        (numbers.setdefault(f"subid_{or_subid}_bus_{or_bus}", len(numbers)),
+         numbers.setdefault(f"subid_{ex_subid}_bus_{ex_bus}", len(numbers)))
+        for or_subid, or_bus, ex_subid, ex_bus in zip(
+            np.asarray(obs_simu.line_or_to_subid).tolist(), np.asarray(obs_simu.line_or_bus).tolist(),
+            np.asarray(obs_simu.line_ex_to_subid).tolist(), np.asarray(obs_simu.line_ex_bus).tolist())
+    ])
+    names = np.array(list(numbers), dtype=object)
+    lines = np.arange(len(pairs))
+    pair_ids = pairs.min(axis=1) * len(names) + pairs.max(axis=1)
 
-    obs_graph=nx.from_edgelist(edge_list, create_using=nx.MultiGraph)
+    all_rho = np.asarray(obs_simu.rho)
+    overload_rhos = [all_rho[i] for i in lines_overloaded_ids]
+    disconnected = np.unique(pair_ids[np.round(obs_simu.a_or, 3) == 0])
+    # Several lines may be as loaded as the most loaded overload: the first one,
+    # by node then in the order of the lines
+    max_overload = pair_ids[min(
+        lines[all_rho == max(overload_rhos)],
+        key=lambda line: (pairs[line].min(), lines[pair_ids == pair_ids[line]][0]))]
+    all_overloads = pair_ids[np.isin(all_rho, overload_rhos)]
 
-    #previous approach with energy graph, wass buggy in French grid
-    #obs_graph = obs_simu.get_energy_graph()
-    max_rho = max([obs_simu.rho[i] for i in lines_overloaded_ids])
-    edges_disconnected = [edge for edge, a_or in nx.get_edge_attributes(obs_graph, 'a_or').items() if
-                          np.round(a_or, 3) == 0]
-    recover_max_overload_edge = \
-    [edge for edge, rho in nx.get_edge_attributes(obs_graph, 'rho').items() if rho == max_rho][0]
-    recover_other_overload_edge = [
-        edge for edge, rho in nx.get_edge_attributes(obs_graph, 'rho').items()
-        for line_id in lines_overloaded_ids if rho == obs_simu.rho[line_id] and edge != recover_max_overload_edge
-    ]
+    def components_without(*opened):
+        """The connected components, the largest first, without these pairs."""
+        kept = pairs[~np.isin(pair_ids, np.concatenate(opened))]
+        graph = coo_matrix((np.ones(len(kept)), kept.T), shape=(len(names), len(names)))
+        labels = connected_components(graph, directed=False)[1]
+        by_component = np.argsort(labels, kind="stable")
+        starts = np.flatnonzero(np.diff(labels[by_component], prepend=-1))
+        groups = np.split(by_component, starts[1:])
+        groups.sort(key=lambda members: (-len(members), members[0]))
+        return [set(names[members]) for members in groups]
 
-    graph = nx.Graph(obs_graph)
-    graph.remove_edges_from(edges_disconnected)
-    comps_init = list(nx.connected_components(graph))
-
-    graph.remove_edges_from([recover_max_overload_edge])
-    comps_wo_max_overload = list(nx.connected_components(graph))
-
-    graph.remove_edges_from(recover_other_overload_edge)
-    comps_wo_all_overloads = list(nx.connected_components(graph))
-
-    return sorted(comps_init, key=len,reverse=True), sorted(comps_wo_max_overload, key=len,reverse=True), sorted(comps_wo_all_overloads, key=len,reverse=True)
+    return (
+        components_without(disconnected),
+        components_without(disconnected, [max_overload]),
+        components_without(disconnected, [max_overload], all_overloads),
+    )
 
 
 def get_subs_islanded_by_overload_disconnections(obs_simu, comps_init, comp_overloads, max_overload_name):

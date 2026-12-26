@@ -325,7 +325,9 @@ Flow:
 same step as a generator: it yields an `AssessedAction` (`action_id`, `card`,
 `done`, `total`) after each simulation of step 5, then **returns** the same
 result (`StopIteration.value`). Co-Study4Grid shows the cards with it while the
-others are still simulated. The network is on its base variant at each yield;
+others are still simulated. With `announce=True`, it first yields a `FoundActions`
+between steps 4 and 5: the actions the model prioritised, not simulated yet, which
+a host can name at once. The network is on its base variant at each yield;
 `assessment_time` leaves out what the caller does there. With the parallel
 reassessment, the first card only comes once they are all simulated.
 

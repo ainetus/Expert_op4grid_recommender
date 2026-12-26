@@ -186,8 +186,9 @@ expert_op4grid_recommender/
       there is no actionable overload (was a `(Optional, Optional)` tuple)
     - `run_analysis_step2_graph(context)` → builds the overflow graph
     - `run_analysis_step2_discovery(context)` → discovers, scores, prioritizes actions
-    - `iter_analysis_step2_discovery(context)` → the same as a generator: each
-      action as soon as it is assessed, then the same result as return value
+    - `iter_analysis_step2_discovery(context, announce=False)` → the same as a
+      generator: each action as soon as it is assessed, then the same result as
+      return value; with `announce`, the actions found first (`FoundActions`)
   - The two-step split lets external callers (e.g. UI, notebooks) intervene between steps.
   - Returns an **`AnalysisResult`** (a dataclass with a dict-compatible view, so
     `result["prioritized_actions"]` / `result.get(...)` still work) carrying:
@@ -564,8 +565,14 @@ pytest tests/test_ActionClassifier.py::test_specific  # Single test
 
 ## Current Development Status
 
-**Current version**: `0.3.8.post2` (see `CHANGELOG.md` for full history)
+**Current version**: `0.3.8.post3` (see `CHANGELOG.md` for full history)
 
+> **v0.3.8.post3 highlights** (speed, same results): an analysis reads the tables of
+> an observation once, the common run hands over each state as soon as it is built,
+> and `iter_analysis_step2_discovery(context, announce=True)` yields the actions
+> found (`FoundActions`) before the first one is simulated. See
+> `docs/release-notes/v0.3.8.post3.md`.
+>
 > **v0.3.8.post2 highlights**: the prioritized actions can be simulated in one run
 > (`pypowsybl_backend/grouped_simulation.py`, one pypowsybl security analysis), for
 > a host without room for other processes: `context["simulate_actions"] =

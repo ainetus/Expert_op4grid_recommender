@@ -369,6 +369,40 @@ def test_validator_filter_switches_with_prefix_stripping():
     assert rule == "Action already in target state"
 
 
+def test_validator_looks_at_the_nodes_for_a_splitting_only():
+    """The other rules do not depend on them."""
+    def unread():
+        raise AssertionError("not needed")
+        yield
+
+    validator = _validator_of(MockObservation(name_sub=["S0", "S1"], name_line=["L1", "L2"]))
+    assert validator.check_rules("open_line", "constrained_path", unread())[0] is False
+    assert validator.check_rules("close_coupling", "constrained_path", unread())[1] == "No node merging on constrained path"
+    with pytest.raises(AssertionError):
+        validator.check_rules("open_coupling", "dispatch_path", unread())
+
+
+def test_validator_reads_each_substation_once():
+    """An observation builds its topology again at each read, and hundreds of
+    candidates act on the same few substations."""
+    obs = MockObservation(name_sub=["S0", "S1"], name_line=["L1", "L2"],
+                          sub_topologies={0: np.array([1, 1, 1]), 1: np.array([1, 2])})
+    reads, sub_topology = [], obs.sub_topology
+    obs.sub_topology = lambda sub_id: reads.append(sub_id) or sub_topology(sub_id)
+    validator = _validator_of(obs)
+    for target, same in (([1, 1, 1], True), ([1, 2, 1], False), ([1, 1, 1], True)):
+        action = {"description_unitaire": "Fermeture COUPL S0", "VoltageLevelId": "S0",
+                  "content": {"set_bus": {"substations_id": [(0, target)]}}}
+        assert validator.verify_action(action, [np.array([1, 1, 1])])[0] is same
+    assert reads == [0]
+
+
+def _validator_of(obs):
+    return ActionRuleValidator(
+        obs=obs, action_space=MockActionSpace(), classifier=ActionClassifier(MockActionSpace()),
+        hubs=["S0"], paths=((["L1"], ["S0"]), (["L2"], ["S1"])), by_description=True)
+
+
 def test_validator_filter_substations_id_already_in_target():
     """Test that a substations_id topology action matching current topo is filtered."""
     mock_obs = MockObservation(

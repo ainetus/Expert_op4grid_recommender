@@ -87,16 +87,35 @@ def simulate_together(
         the same results: a load flow in DC, tap changers or shunts that regulate,
         a run that does not find ``start`` again.
     """
+    return dict(_states_together(start, actions, fast_mode))
+
+
+def _states_together(
+    start: PypowsyblObservation, actions: Mapping[str, PypowsyblAction], fast_mode: bool,
+) -> Generator[Tuple[str, SolvedElsewhere], None, None]:
+    """:func:`simulate_together`, one state at a time, in the order of ``actions``.
+    The network is no longer needed once the first one is there."""
     try:
-        return _Run(start, fast_mode).states_after(actions)
+        run = _Run(start, fast_mode)
+        run.solve(actions)
     except NotTogether as reason:
         logger.info("[grouped] actions simulated one by one: %s", reason)
+        return
     except Exception:
         logger.warning("[grouped] actions simulated one by one", exc_info=True)
+        return
     finally:
         # As simulate() leaves it
         start._network_manager.set_working_variant(start._network_manager.base_variant_id)
-    return {}
+    for action_id in run.changes:
+        try:
+            state = run.state_after(action_id)
+        except NotTogether as reason:
+            logger.info("[grouped] %s simulated on its own: %s", action_id, reason)
+        except Exception:
+            logger.warning("[grouped] %s simulated on its own", action_id, exc_info=True)
+        else:
+            yield action_id, state
 
 
 def grouped_simulations(
@@ -104,13 +123,16 @@ def grouped_simulations(
 ) -> Generator[Tuple[Any, dict], None, None]:
     """A ``context["simulate_actions"]`` (``utils/reassessment.py``) that simulates
     the actions together, and one by one those that cannot be, or a few."""
-    states = simulate_together(start, dict(actions), fast_mode) if len(actions) >= WORTH_A_RUN else {}
-    logger.info("[grouped] %d of %d action(s) simulated in one run", len(states), len(actions))
+    states = _states_together(start, dict(actions), fast_mode) if len(actions) >= WORTH_A_RUN else iter(())
+    together, state = 0, next(states, None)
     for action_id, action in actions:
-        if action_id in states:
-            yield states[action_id], {"exception": []}
+        if state is not None and state[0] == action_id:
+            together += 1
+            yield state[1], {"exception": []}
+            state = next(states, None)
         else:
             yield simulate_here(action)
+    logger.info("[grouped] %d of %d action(s) simulated in one run", together, len(actions))
 
 
 class _Setting(NamedTuple):
@@ -147,7 +169,8 @@ class _Run:
             "taps": _Setting("tap", net.get_phase_tap_changers, net.update_phase_tap_changers),
         }
 
-    def states_after(self, actions: Mapping[str, PypowsyblAction]) -> Dict[str, SolvedElsewhere]:
+    def solve(self, actions: Mapping[str, PypowsyblAction]) -> None:
+        """Do the run, for all of the ``actions`` that can be in it."""
         nm, variant = self.nm, self.start._variant_id
         if nm._default_dc:
             raise NotTogether("load flow in DC")
@@ -156,7 +179,8 @@ class _Run:
         if nm.regulates_in_steps:
             raise NotTogether("tap changers or shunts regulate")
 
-        changes: Dict[str, _Change] = {}
+        self.actions = actions
+        self.changes: Dict[str, _Change] = {}
         copy = f"{variant}_grouped"
         nm.create_variant(copy, from_variant=variant)
         try:
@@ -164,33 +188,31 @@ class _Run:
             self._read_start()
             for action_id, action in actions.items():
                 try:
-                    changes[action_id] = self._change(action)
+                    self.changes[action_id] = self._change(action)
                 except NotTogether as reason:
                     logger.info("[grouped] %s simulated on its own: %s", action_id, reason)
         finally:
             nm.set_working_variant(variant)
             nm.remove_variant(copy)
 
-        operations = {action_id: self._operations(change) for action_id, change in changes.items()}
-        self._solve({action_id: wanted for action_id, wanted in operations.items() if wanted})
-        states = {}
-        for action_id, change in changes.items():
-            try:
-                # An action without an effect leaves the N-1 state as it is
-                tables = self._solved(action_id, change) if operations[action_id] else change.tables
-            except NotTogether as reason:
-                logger.info("[grouped] %s simulated on its own: %s", action_id, reason)
-                continue
-            states[action_id] = state = SolvedElsewhere(
-                self.start, actions[action_id], fast_mode=self.fast_mode, tables=tables)
-            if operations[action_id]:
-                state._gen_q = np.full(len(state._gen_q), np.nan)  # the run does not give it
-        return states
+        self.operations = {action_id: self._operations(change) for action_id, change in self.changes.items()}
+        self._solve({action_id: wanted for action_id, wanted in self.operations.items() if wanted})
+
+    def state_after(self, action_id: str) -> SolvedElsewhere:
+        """The state after one of the ``changes``."""
+        change, acts = self.changes[action_id], bool(self.operations[action_id])
+        # An action without an effect leaves the N-1 state as it is
+        state = SolvedElsewhere(self.start, self.actions[action_id], fast_mode=self.fast_mode,
+                                tables=self._solved(action_id, change) if acts else change.tables)
+        if acts:
+            state._gen_q = np.full(len(state._gen_q), np.nan)  # the run does not give it
+        return state
 
     def _read_start(self) -> None:
         nm, net = self.nm, self.net
-        self.before = read_state_tables(nm)
-        self.sections = net.get_busbar_sections(attributes=["bus_id"])["bus_id"]
+        self.before = self.start._read or read_state_tables(nm)
+        sections = net.get_busbar_sections(attributes=["bus_id", "voltage_level_id"])
+        self.sections, self.section_levels = sections["bus_id"], sections["voltage_level_id"]
         self.outputs = _Outputs(net, self.before)
         levels = pd.Index(nm.name_sub)
         self.places = [levels.get_indexer(ends) for ends in (
@@ -287,13 +309,25 @@ class _Run:
         in_service = branches.loc[trafos, "connected1"] & branches.loc[trafos, "connected2"]
         if (in_service & (branches.loc[trafos, "bus1_id"] == branches.loc[trafos, "bus2_id"])).any():
             raise NotTogether("it puts both ends of a transformer on one node")  # see loop_flows.py
+        for level in levels:
+            buses = self._buses_now(buses, level)
+        there = list(self.section_levels.index[self.section_levels.isin(levels)])
+        sections = self.sections.copy()
+        if there:
+            sections[there] = net.get_busbar_sections(id=there, attributes=["bus_id"])["bus_id"]
+        return StateTables(branches, buses, *injections), sections
+
+    def _buses_now(self, buses: pd.DataFrame, level: str) -> pd.DataFrame:
+        """``buses``, with those of ``level`` as they are now. The table of the whole
+        grid takes twenty times longer to read."""
+        ids = pd.Index([bus for bus in self.net.get_bus_breaker_topology(level).buses["bus_id"].unique() if bus])
+        at = np.flatnonzero((buses["voltage_level_id"] == level).values)
         # A new node is in the main part of the grid, or the run finds no voltage
         # there. The network takes much longer to tell.
-        part = buses["connected_component"]
-        buses = net.get_buses(attributes=["voltage_level_id"])
-        buses["connected_component"] = part.reindex(buses.index).fillna(0).astype(int)
-        sections = net.get_busbar_sections(attributes=["bus_id"])["bus_id"]
-        return StateTables(branches, buses, *injections), sections
+        component = buses["connected_component"].iloc[at].reindex(ids).fillna(0).astype(int)
+        now = pd.DataFrame({"voltage_level_id": level, "connected_component": component}, index=ids)
+        first = at[0] if len(at) else len(buses)
+        return pd.concat([rows for rows in (buses.iloc[:first], now, buses.iloc[first + len(at):]) if len(rows)])
 
     # --- The run ------------------------------------------------------------------
 
@@ -399,8 +433,10 @@ class _Run:
         """The voltage of each of the ``buses``. The run gives it by busbar section,
         and under the id of the bus when it has none."""
         voltages = self._after(contingency, strategy, self.voltages)
+        voltages = voltages[voltages["v_mag"].notna().values]
         bus = sections.reindex(voltages.index)
-        return voltages.groupby(bus.where(bus.notna(), voltages.index).values).first().reindex(buses.index)
+        voltages.index = bus.where(bus.notna(), voltages.index).values
+        return voltages[~voltages.index.duplicated()].reindex(buses.index)
 
     @staticmethod
     def _dead(voltages: pd.DataFrame) -> Set[str]:

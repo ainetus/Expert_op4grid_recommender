@@ -90,7 +90,10 @@ class SimulationEnvironment:
         # + a de-energised base variant.
         self._dc_escalation_pending = False
 
-        # Run initial load flow to ensure valid state
+        # Run initial load flow to ensure valid state. Its result is kept (None
+        # when it failed): a host that needs the same state reads the base variant
+        # instead of solving it again.
+        self.base_load_flow: Optional[lf.ComponentResult] = None
         self._ensure_valid_state()
 
         # Create initial observation
@@ -137,6 +140,7 @@ class SimulationEnvironment:
             fast=True,
             voltage_init_mode=lf.VoltageInitMode.DC_VALUES,
         )
+        self.base_load_flow = result
         if result is None or result.status != lf.ComponentStatus.CONVERGED:
             print(f"Warning: Initial load flow did not converge: {result}")
     

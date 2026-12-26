@@ -6,7 +6,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Node splitting (bus split) discovery and scoring mixin."""
 import numpy as np
-import networkx as nx
 from typing import Any, Dict, List, Set, Tuple
 
 from alphaDeesp.core.alphadeesp import AlphaDeesp_warmStart
@@ -83,63 +82,30 @@ class NodeSplittingMixin:
                 - buses_positive_inflow (list): Sum of positive inflows per bus.
                 - buses_positive_out_flow (list): Sum of positive outflows per bus.
         """
-        all_edges_value_attributes = nx.get_edge_attributes(
-            graph, "label"
-        )  # dict[edge_tuple] -> flow value
-        all_edges_names = nx.get_edge_attributes(graph, "name")
-
         # Filter for valid buses (Grid2Op buses usually start at 1; 0/-1 are disconnected)
         buses = list(set(dict_edge_names_buses.values()) - set([0, -1]))
 
-        # Helper function to sum flows based on direction and sign
-        # Note: 'keys=True' is used because this is likely a MultiGraph
-        buses_negative_inflow = [
-            np.sum(
-                [
-                    abs(float(all_edges_value_attributes[edge]))
-                    for edge in graph.in_edges(node, keys=True)
-                    if dict_edge_names_buses[all_edges_names[edge]] == bus
-                    and float(all_edges_value_attributes[edge]) < 0
-                ]
-            )
-            for bus in buses
-        ]
+        def flows_at(edges):
+            """The bus and the flow of each edge. Only those of the node are read:
+            the graph holds every line of the grid."""
+            return [
+                (dict_edge_names_buses[data["name"]], float(data["label"]))
+                for *_, data in edges
+            ] if buses else []
 
-        buses_negative_out_flow = [
-            np.sum(
-                [
-                    abs(float(all_edges_value_attributes[edge]))
-                    for edge in graph.out_edges(node, keys=True)
-                    if dict_edge_names_buses[all_edges_names[edge]] == bus
-                    and float(all_edges_value_attributes[edge]) < 0
-                ]
-            )
-            for bus in buses
-        ]
+        inflows = flows_at(graph.in_edges(node, keys=True, data=True))
+        outflows = flows_at(graph.out_edges(node, keys=True, data=True))
 
-        buses_positive_inflow = [
-            np.sum(
-                [
-                    abs(float(all_edges_value_attributes[edge]))
-                    for edge in graph.in_edges(node, keys=True)
-                    if dict_edge_names_buses[all_edges_names[edge]] == bus
-                    and float(all_edges_value_attributes[edge]) >= 0
-                ]
-            )
-            for bus in buses
-        ]
+        def by_bus(flows, wanted):
+            return [
+                np.sum([abs(flow) for at, flow in flows if at == bus and wanted(flow)])
+                for bus in buses
+            ]
 
-        buses_positive_out_flow = [
-            np.sum(
-                [
-                    abs(float(all_edges_value_attributes[edge]))
-                    for edge in graph.out_edges(node, keys=True)
-                    if dict_edge_names_buses[all_edges_names[edge]] == bus
-                    and float(all_edges_value_attributes[edge]) >= 0
-                ]
-            )
-            for bus in buses
-        ]
+        buses_negative_inflow = by_bus(inflows, lambda flow: flow < 0)
+        buses_negative_out_flow = by_bus(outflows, lambda flow: flow < 0)
+        buses_positive_inflow = by_bus(inflows, lambda flow: flow >= 0)
+        buses_positive_out_flow = by_bus(outflows, lambda flow: flow >= 0)
 
         return (
             buses,

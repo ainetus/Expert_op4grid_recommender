@@ -405,6 +405,13 @@ SimulateActions = Callable[
 ]
 
 
+class FoundActions(NamedTuple):
+    """The prioritised actions, before the simulation of the first one."""
+
+    #: ``{action_id: action}``, in the order they are simulated
+    actions: Dict[str, Any]
+
+
 class AssessedAction(NamedTuple):
     """One prioritised action, simulated, while the others may still wait."""
 

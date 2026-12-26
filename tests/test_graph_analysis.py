@@ -24,8 +24,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import networkx as nx
 import numpy as np
 import pandas as pd
+import pytest
 
 from expert_op4grid_recommender.graph_analysis.builder import inhibit_swapped_flows
 from expert_op4grid_recommender.graph_analysis.processor import (
@@ -113,6 +115,47 @@ def _make_obs(
     else:
         obs.name_sub = np.array(name_sub)
     return obs
+
+
+def _components_by_networkx(obs, overloads):
+    """The definition of the three lists of components, edge by edge. A graph of
+    one edge per pair of nodes, whatever the number of circuits."""
+    ends = [
+        (f"subid_{or_sub}_bus_{or_bus}", f"subid_{ex_sub}_bus_{ex_bus}")
+        for or_sub, or_bus, ex_sub, ex_bus in zip(
+            obs.line_or_to_subid, obs.line_or_bus, obs.line_ex_to_subid, obs.line_ex_bus)
+    ]
+    circuits = nx.MultiGraph()
+    for (u, v), a_or, rho in zip(ends, obs.a_or, obs.rho):
+        circuits.add_edge(u, v, a_or=a_or, rho=rho)
+    rho = nx.get_edge_attributes(circuits, "rho")
+    worst = next(edge for edge, value in rho.items() if value == max(obs.rho[overloads]))
+    others = [edge for edge, value in rho.items() if value in obs.rho[overloads]]
+
+    graph = nx.Graph(circuits)
+    lists = []
+    for opened in ([edge for edge, a_or in nx.get_edge_attributes(circuits, "a_or").items() if round(a_or, 3) == 0],
+                   [worst], others):
+        graph.remove_edges_from(edge[:2] for edge in opened)
+        lists.append(sorted(nx.connected_components(graph), key=len, reverse=True))
+    return tuple(lists)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_get_n_connected_components_on_any_grid(seed):
+    """Parallel circuits, split substations, lines out of service, lines as loaded
+    as one another: the components, in the same order."""
+    draw = np.random.default_rng(seed)
+    n_sub, n_line = draw.integers(4, 12), draw.integers(6, 24)
+    obs = _make_obs(
+        name_line=[f"L{i}" for i in range(n_line)],
+        line_or_to_subid=draw.integers(0, n_sub, n_line), line_or_bus=draw.choice([1, 1, 1, 2, -1], n_line),
+        line_ex_to_subid=draw.integers(0, n_sub, n_line), line_ex_bus=draw.choice([1, 1, 1, 2, -1], n_line),
+        line_status=[True] * n_line,
+        a_or=draw.choice([0.0, 0.0004, 10.0, 50.0], n_line), rho=draw.choice([0.5, 0.9, 1.1, 1.2], n_line),
+    )
+    overloads = list(draw.choice(n_line, size=draw.integers(1, 4), replace=False))
+    assert get_n_connected_components_graph_with_overloads(obs, overloads) == _components_by_networkx(obs, overloads)
 
 
 def test_get_n_connected_components_single_chain_splits_on_disconnect():

@@ -629,6 +629,9 @@ it is: `context["simulate_actions"] = grouped_simulations`.
   the rule of the load flow: the imbalance shared out in proportion to the maximum
   power, within the limits. The reactive power of the generators is unknown
   (`gen_q` is NaN).
+- **The states come one after the other** once the run is over: each one is handed
+  over as soon as it is read, and the nodes are read again in the voltage levels
+  its action changes only.
 - **Its precision.** `simulate` stops once production and consumption balance
   within 1 MW, which leaves a loading up to 0.08 point off. The run goes on to
   0.01 MW, and solves the equations a hundred times closer (`PRECISION`): with the

@@ -309,6 +309,16 @@ class NetworkManager:
             for i in range(n_sub)
         ], dtype=int)
 
+        # Its elements in the topology vector: from which position on, and in
+        # which order, once the loads, the generators, the origins and the
+        # extremities of the lines of the grid are put end to end
+        self._cached_sub_starts = np.cumsum(self._cached_sub_info) - self._cached_sub_info
+        by_kind = (self._loads_per_sub, self._gens_per_sub, self._lines_or_per_sub, self._lines_ex_per_sub)
+        firsts = np.cumsum([0, len(self._load_ids), len(self._gen_ids), len(self._line_ids)]).tolist()
+        self._cached_topo_order = np.array([
+            first + i for sub in zip(*by_kind) for first, members in zip(firsts, sub) for i in members
+        ], dtype=int)
+
     def _cache_thermal_limits(self):
         """Pre-compute thermal limits for all lines in array format."""
         limits_df = self.network.get_operational_limits()
@@ -729,11 +739,8 @@ class NetworkManager:
         # Get permanent limits
         perm_limits = limits_df[limits_df['name'] == 'permanent_limit']
         
-        thermal_limits = {}
-        for _, row in perm_limits.iterrows():
-            element_id = row['element_id']
-            thermal_limits[element_id] = row['value']
-        
+        thermal_limits = dict(zip(perm_limits['element_id'].tolist(), perm_limits['value'].tolist()))
+
         # Fill missing with high value
         default_limit = 9999.0
         for line_id in self._line_ids:

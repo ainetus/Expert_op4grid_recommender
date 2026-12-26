@@ -327,3 +327,20 @@ def test_setup_environment_configs_forwards_skip_initial_obs():
         env_pp.setup_environment_configs("2024-01-01", skip_initial_obs=True)
 
     mocked.assert_called_once_with("2024-01-01", network=None, skip_initial_obs=True)
+
+
+@pytest.mark.parametrize("given", [{"disco_L1": {"description": "already read"}}, None])
+def test_the_action_file_is_read_only_when_the_caller_has_not(given, fake_sim_env, monkeypatch, tmp_path):
+    """``dict_action=`` spares a host its second reading of the action file."""
+    (tmp_path / "grid.xiidm").write_text("<network/>")
+    from_file = {"disco_L2": {"description": "from the file"}}
+    load_actions = MagicMock(return_value=from_file)
+    monkeypatch.setattr(env_pp, "load_actions", load_actions)
+    monkeypatch.setattr(env_pp, "load_interesting_lines", MagicMock(side_effect=FileNotFoundError))
+    fake_sim_env[1].network_manager.detect_non_reconnectable_lines.return_value = []
+
+    dict_action = env_pp.setup_environment_configs_pypowsybl(
+        env_folder=tmp_path, env_name="grid.xiidm", dict_action=given)[5]
+
+    assert dict_action is (from_file if given is None else given)
+    assert load_actions.call_count == (1 if given is None else 0)
